@@ -1,7 +1,7 @@
 import sys
 import re
 import numpy as np
-from scipy.special import sph_harm, genlaguerre
+from scipy.special import sph_harm_y, genlaguerre
 from scipy.ndimage import gaussian_filter
 from skimage.measure import marching_cubes
 import matplotlib
@@ -225,7 +225,8 @@ class hybrid_orbital_frame(QFrame, Ui_Frame):
         计算实数球谐函数 
 
         """
-        Y_complex = sph_harm(abs(m), l, phi, theta)
+        # sph_harm_y(n, m, 极角, 方位角)，scipy>=1.15 起替代 sph_harm（参数顺序不同）
+        Y_complex = sph_harm_y(l, abs(m), theta, phi)
         
         if m == 0:
             return Y_complex.real
