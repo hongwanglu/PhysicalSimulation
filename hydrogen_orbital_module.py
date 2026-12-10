@@ -8,7 +8,7 @@ import numpy as np
 import math
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
-from scipy.special import sph_harm, genlaguerre, gammaln
+from scipy.special import sph_harm_y, genlaguerre, gammaln
 from skimage.measure import marching_cubes
 from scipy.ndimage import gaussian_filter
 from matplotlib.colors import LinearSegmentedColormap
@@ -250,7 +250,8 @@ class hydrogen_orbital_frame(QFrame):
         
         # 2. 角向部分 Y(theta, phi) 
 
-        Y_complex = sph_harm(abs(m), l, phi, theta)
+        # sph_harm_y(n, m, 极角, 方位角)，scipy>=1.15 起替代 sph_harm（参数顺序不同）
+        Y_complex = sph_harm_y(l, abs(m), theta, phi)
         
         if m == 0:
             Y_real = Y_complex.real

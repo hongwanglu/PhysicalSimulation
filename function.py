@@ -5,7 +5,7 @@ from mpl_toolkits.mplot3d import Axes3D
 from matplotlib.widgets import Slider
 from matplotlib import cm
 import matplotlib.animation as animation
-from scipy.special import sph_harm, genlaguerre
+from scipy.special import sph_harm_y, genlaguerre
 plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
 plt.rcParams['axes.unicode_minus'] = False    # 用来正常显示负号
 
@@ -20,7 +20,8 @@ def Rp(Z, r, n, l, a1=1.0):
     return  np.exp(tmp/(-2)) * tmp**l * L
     # return - ((2 * Z / (n * a1))**3 * math.factorial(n - l - 1) / (2 * n * math.factorial(n + l)**3))**(1/2) * np.exp(tmp/(-2)) * tmp**l * L
 def Yp(m, l, phi, theta):
-    return sph_harm(m, l, phi, theta).real
+    # sph_harm_y(n, m, 极角, 方位角)，scipy>=1.15 起替代 sph_harm（参数顺序不同）
+    return sph_harm_y(l, m, theta, phi).real
 def psi(Z, n, l, m, r, phi, theta):
     Rpro = Rp(Z, r, n, l, a1=1.0)
     Ypro = Yp(m, l, phi, theta)
