@@ -1,0 +1,4 @@
+__pycache__/
+/fig*.png
+output_gui/
+output_cli/

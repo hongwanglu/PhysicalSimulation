@@ -35,6 +35,7 @@ from Heat_Conduction_in_a_2D_Plate import heat_conduction_in_a_2D_plate_frame
 from hybrid_orbital_module import hybrid_orbital_frame  
 from hydrogen_orbital_module import hydrogen_orbital_frame
 from Transmission_Line import transmission_line_frame
+from pimc_frame import pimc_frame
 
 def clean_ansi_codes(text):
     ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
@@ -222,7 +223,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
             "热学": ["二维板材导热展示（差分法）", "2", "3"],
             "光学": ["迈克尔逊干涉仪等倾干涉", "迈克尔逊干涉仪等厚干涉", "3"],
             "电动力学": ["传输线问题模拟", "选项 2", "选项 3"],
-            "量子力学": ["一维无限深势阱波函数态叠加", "原子轨道", "杂化轨道","选项 4"],
+            "量子力学": ["一维无限深势阱波函数态叠加", "原子轨道", "杂化轨道", "路径积分蒙特卡洛：一维量子谐振子"],
             "统计力学": ["史瓦西黑洞下的引力透镜效应", "选项 2", "选项 3"]
         }
 
@@ -343,6 +344,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
             "原子轨道": self.add_hydrogen_orbital_tab, 
             "杂化轨道": self.add_hybrid_orbital_tab,
             "传输线问题模拟": self.add_transmission_line_tab,
+            "路径积分蒙特卡洛：一维量子谐振子": self.add_pimc_tab,
         }
 
         if selected_option in tab_mapping:
@@ -400,6 +402,9 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
 
     def add_transmission_line_tab(self):
         self.add_simulation_window(transmission_line_frame, "传输线问题模拟")
+
+    def add_pimc_tab(self):
+        self.add_simulation_window(pimc_frame, "路径积分蒙特卡洛：一维量子谐振子")
 
     def open_ai_chat(self):
         # 打开 AI 聊天窗口并启动后台进程
