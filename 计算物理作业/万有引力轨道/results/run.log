@@ -1,0 +1,7 @@
+{'case': 'Ellipse', 'energy': -0.25, 'angular_momentum': np.float64(1.224744871391589), 'max_energy_drift': 5.671618730218597e-11, 'max_L_drift': 1.8694978898281533e-10, 'max_conic_radius_error': 1.534607996234172e-10}
+{'case': 'Parabola', 'energy': 0.0, 'angular_momentum': np.float64(1.4142135623730951), 'max_energy_drift': 1.6841195105143925e-11, 'max_L_drift': 3.648570334746637e-11, 'max_conic_radius_error': 7.186784500845533e-11}
+{'case': 'Hyperbola', 'energy': 0.5, 'angular_momentum': np.float64(1.7320508075688772), 'max_energy_drift': 1.3543610677402285e-11, 'max_L_drift': 4.27460289387227e-11, 'max_conic_radius_error': 1.4878676068974528e-10}
+{'case': 'fixed_energy_L_0.35', 'energy': -0.5, 'angular_momentum': 0.35, 'max_energy_drift': 9.882512586045777e-10, 'max_L_drift': 2.603156579183974e-11, 'max_conic_radius_error': 2.245239549836242e-10}
+{'case': 'fixed_energy_L_0.6', 'energy': -0.5, 'angular_momentum': 0.6, 'max_energy_drift': 2.3594637355017767e-10, 'max_L_drift': 3.4994340758487397e-11, 'max_conic_radius_error': 7.813438784864957e-11}
+{'case': 'fixed_energy_L_0.85', 'energy': -0.5, 'angular_momentum': 0.85, 'max_energy_drift': 2.0769208575188713e-10, 'max_L_drift': 1.2601475418705377e-10, 'max_conic_radius_error': 6.154676768233003e-11}
+{'case': 'fixed_energy_L_1.0', 'energy': -0.5, 'angular_momentum': 1.0, 'max_energy_drift': 2.026429024581944e-11, 'max_L_drift': 2.0264234734668207e-11, 'max_conic_radius_error': 2.8141045049778768e-11}

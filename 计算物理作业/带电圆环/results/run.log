@@ -1,0 +1,2 @@
+Axis max error: 2.275957200481571e-15 Gradient max error: 2.4374946505645312e-11
+Quadrature: [{'angular_nodes': 8, 'max_error_vs_quad': 0.6906442627906532}, {'angular_nodes': 16, 'max_error_vs_quad': 0.19545110343301997}, {'angular_nodes': 32, 'max_error_vs_quad': 0.009146653543323557}, {'angular_nodes': 64, 'max_error_vs_quad': 1.3935110745322277e-05}, {'angular_nodes': 128, 'max_error_vs_quad': 2.3674617821711763e-11}, {'angular_nodes': 256, 'max_error_vs_quad': 5.995204332975845e-15}]
