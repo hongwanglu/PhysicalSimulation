@@ -1,0 +1,14 @@
+[project]
+name = "bemt-hover-performance"
+version = "0.2.0"
+description = "BEMT hover-performance solver with a PySide6 desktop UI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    "PySide6>=6.6",
+]
+
+[tool.uv]
+package = false

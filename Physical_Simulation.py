@@ -19,6 +19,7 @@ from PySide6.QtGui import QFont, QTextCursor, QIcon
 import subprocess
 import re
 import sys
+from pathlib import Path
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -218,7 +219,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
 
         # 领域及选项配置
         self.simulation_options = {
-            "力学": ["三体运动", "抛体运动", "旋转运动"],
+            "力学": ["三体运动", "抛体运动", "旋转运动", "旋翼悬停性能计算（BEMT）"],
             "热学": ["二维板材导热展示（差分法）", "2", "3"],
             "光学": ["迈克尔逊干涉仪等倾干涉", "迈克尔逊干涉仪等厚干涉", "3"],
             "电动力学": ["传输线问题模拟", "选项 2", "选项 3"],
@@ -335,6 +336,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
             "三体运动": self.add_three_body_tab,
             "抛体运动": self.add_movement_in_air_tab,
             "旋转运动": self.add_spinning_top_tab,
+            "旋翼悬停性能计算（BEMT）": self.add_bemt_tab,
             "一维无限深势阱波函数态叠加": self.add_wavefunction_superposition_tab,
             "史瓦西黑洞下的引力透镜效应": self.add_schblack_hole_tab,
             "迈克尔逊干涉仪等倾干涉": self.add_michelson_equal_path_interference_tab,
@@ -400,6 +402,35 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
 
     def add_transmission_line_tab(self):
         self.add_simulation_window(transmission_line_frame, "传输线问题模拟")
+
+    def add_bemt_tab(self):
+        """启动 BEMT 求解器的 run_all.py。
+
+        BEMT 求解器作为独立子目录放在本文件同级的 BEMT求解器/ 中。
+        这里用子进程运行其 run_all.py，避免阻塞主界面；
+        run_all.py 完成后会打开 8 个 Matplotlib 图窗。
+        """
+        bemt_dir = Path(__file__).resolve().parent / "BEMT求解器"
+        run_all = bemt_dir / "run_all.py"
+        if not run_all.exists():
+            QtWidgets.QMessageBox.warning(
+                self,
+                "BEMT 求解器",
+                f"未找到 BEMT 求解器入口：\n{run_all}\n\n"
+                "请确认 BEMT求解器/ 目录与本文件位于同一目录。",
+            )
+            return
+        try:
+            subprocess.Popen(
+                [sys.executable, str(run_all)],
+                cwd=str(bemt_dir),
+            )
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(
+                self,
+                "BEMT 求解器",
+                f"启动 BEMT 求解器失败：\n{exc}",
+            )
 
     def open_ai_chat(self):
         # 打开 AI 聊天窗口并启动后台进程
