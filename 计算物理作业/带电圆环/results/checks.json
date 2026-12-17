@@ -1,0 +1,6 @@
+{
+  "axis_matches_analytic": true,
+  "quadrature_matches_scipy": true,
+  "E_equals_negative_gradient": true,
+  "wire_is_singular": true
+}

@@ -1,0 +1,6 @@
+{
+  "mean_within_5_standard_errors": true,
+  "variance_within_2_percent": true,
+  "agrees_with_exact_binomial": true,
+  "normal_approximation_improves_with_rows": true
+}

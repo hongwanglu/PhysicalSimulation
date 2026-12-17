@@ -1,0 +1,5 @@
+{
+  "energy_conservation": true,
+  "angular_momentum_conservation": true,
+  "trajectories_match_conics": true
+}

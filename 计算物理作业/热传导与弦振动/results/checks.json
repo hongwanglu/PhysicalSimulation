@@ -1,0 +1,8 @@
+{
+  "heat_matches_analytic": true,
+  "wave_matches_analytic": true,
+  "heat_instability_detected": true,
+  "wave_instability_detected": true,
+  "boundaries_remain_zero": true,
+  "grid_refinement_reduces_error": true
+}
