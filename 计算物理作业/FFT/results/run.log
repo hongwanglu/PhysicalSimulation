@@ -1,5 +1,0 @@
-Given vector FFT: [35.        +0.j         -5.07106781+8.65685425j -3.        +2.j
-  9.07106781+2.65685425j -5.        +0.j          9.07106781-2.65685425j
- -3.        -2.j         -5.07106781-8.65685425j]
-Max error vs numpy: 7.426553926727578e-14
-Lengths: [{'N': 16, 'frequency_spacing': 0.625, 'fft_max_error': 2.482534153247273e-16, 'ifft_max_error': 4.2600332042293886e-17, 'data_truncated': True}, {'N': 21, 'frequency_spacing': 0.47619047619047616, 'fft_max_error': 4.833795059609001e-15, 'ifft_max_error': 8.70698513332908e-16, 'data_truncated': False}, {'N': 32, 'frequency_spacing': 0.3125, 'fft_max_error': 5.551115123125783e-16, 'ifft_max_error': 5.0788652324141486e-17, 'data_truncated': False}, {'N': 64, 'frequency_spacing': 0.15625, 'fft_max_error': 4.965068306494546e-16, 'ifft_max_error': 4.2517455542929544e-17, 'data_truncated': False}]

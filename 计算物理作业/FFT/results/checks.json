@@ -1,5 +1,0 @@
-{
-  "given_vector_matches_numpy": true,
-  "complex_inputs_match_numpy": true,
-  "ifft_roundtrips": true
-}
