@@ -54,11 +54,12 @@
 """
 
 import sys
+from pathlib import Path
 import numpy as np
 import matplotlib
 from PySide6 import QtWidgets
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt, QTimer, Signal, QUrl
+from PySide6.QtGui import QFont, QDesktopServices
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
 from OpenGL import GL
@@ -72,6 +73,9 @@ matplotlib.rcParams['font.sans-serif'] = [
 matplotlib.rcParams['axes.unicode_minus'] = False  # 解决负号显示为方块的问题
 
 C_LIGHT = 299792458.0                  # 真空光速 (m/s)
+
+# 配套论文（与本文件同级的 doc 文件夹），界面上的“查看相关论文”按钮会打开它
+PAPER_PDF = Path(__file__).resolve().parent / "doc" / "传输线问题模拟.pdf"
 
 # ======================================================================
 #                      第一部分：基础函数
@@ -552,6 +556,16 @@ class Cable3DPage(QtWidgets.QWidget):
         self.lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         l5.addWidget(self.lbl_info)
         pl.addWidget(g5)
+
+        g6 = QtWidgets.QGroupBox("⑤ 相关论文")
+        l6 = QtWidgets.QVBoxLayout(g6)
+        lbl_paper = QtWidgets.QLabel("原理推导、算法说明、课堂演示流程与数值验证见配套论文。")
+        lbl_paper.setWordWrap(True)
+        l6.addWidget(lbl_paper)
+        self.btn_paper = QtWidgets.QPushButton("查看相关论文（PDF）")
+        self.btn_paper.setToolTip(str(PAPER_PDF))
+        l6.addWidget(self.btn_paper)
+        pl.addWidget(g6)
         pl.addStretch()
 
         scroll = QtWidgets.QScrollArea()
@@ -572,7 +586,17 @@ class Cable3DPage(QtWidgets.QWidget):
             c.toggled.connect(self._apply_visibility)
         self.btn_play.clicked.connect(self._toggle_play)
         self.btn_view.clicked.connect(self.reset_camera)
+        self.btn_paper.clicked.connect(self._open_paper)
         self._on_shape_changed(emit=False)
+
+    def _open_paper(self):
+        """用系统默认的 PDF 阅读器打开 doc 文件夹中的配套论文。"""
+        if not PAPER_PDF.exists():
+            QtWidgets.QMessageBox.information(self, "相关论文", f"没有找到论文文件：\n{PAPER_PDF}")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(PAPER_PDF))):
+            QtWidgets.QMessageBox.warning(self, "相关论文",
+                                          f"无法自动打开，请手动打开文件：\n{PAPER_PDF}")
 
     @staticmethod
     def _fmt_freq(f):
