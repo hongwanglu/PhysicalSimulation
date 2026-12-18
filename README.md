@@ -37,9 +37,9 @@ ui 用于存放图形界面ui文件及pyside6-uic编译生成的_ui.py文件。�
 
     步骤 3）：添加原仓库作为远程上游（upstream，便于同步最新代码）
 
-    在 VS Code 中打开终端（Terminal > New Terminal），执行以下命令（把 hongwanglu 替换成原作者用户名）：
+    在 VS Code 中打开终端（Terminal > New Terminal），执行以下命令（注意替换你的用户名）：
 
-    git remote add upstream https://github.com/hongwanglu/PhysicalSimulation.git
+    git remote add upstream https://github.com/你的用户名/PhysicalSimulation.git
 
     验证是否添加成功：
 
