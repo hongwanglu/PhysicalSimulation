@@ -1,0 +1,870 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>TransmissionLine</class>
+ <widget class="QWidget" name="TransmissionLine">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>1300</width>
+    <height>850</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>传输线问题模拟</string>
+  </property>
+  <layout class="QHBoxLayout" name="layout_main" stretch="1,0">
+   <property name="leftMargin">
+    <number>0</number>
+   </property>
+   <property name="topMargin">
+    <number>0</number>
+   </property>
+   <property name="rightMargin">
+    <number>0</number>
+   </property>
+   <property name="bottomMargin">
+    <number>0</number>
+   </property>
+   <item>
+    <layout class="QVBoxLayout" name="layout_left" stretch="0,1,0">
+     <item>
+      <widget class="QLabel" name="lbl_header">
+       <property name="styleSheet">
+        <string notr="true">background:#0c101c; color:#e8e8e8; padding:6px; font-size:13px;</string>
+       </property>
+       <property name="text">
+        <string>&lt;b&gt;电报方程&lt;/b&gt;　∂v/∂z = −R′i − L′∂i/∂t，　∂i/∂z = −C′∂v/∂t　　&lt;span style='color:#ffd21a'&gt;■ 电场 E&lt;/span&gt;　&lt;span style='color:#26e6ff'&gt;■ 磁场 H&lt;/span&gt;　&lt;span style='color:#ff4de6'&gt;■ 能流 S&lt;/span&gt;　导体：&lt;span style='color:#ff4030'&gt;红 = 正电荷&lt;/span&gt;　&lt;span style='color:#4d7dff'&gt;蓝 = 负电荷&lt;/span&gt;</string>
+       </property>
+       <property name="textFormat">
+        <enum>Qt::TextFormat::RichText</enum>
+       </property>
+       <property name="wordWrap">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="GLViewWidget" name="view">
+       <property name="sizePolicy">
+        <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
+         <horstretch>0</horstretch>
+         <verstretch>0</verstretch>
+        </sizepolicy>
+       </property>
+       <property name="minimumSize">
+        <size>
+         <width>420</width>
+         <height>320</height>
+        </size>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="lbl_tip">
+       <property name="styleSheet">
+        <string notr="true">color:#555; font-size:11px;</string>
+       </property>
+       <property name="text">
+        <string>鼠标左键拖动：旋转视角　滚轮：缩放　Ctrl/中键 + 拖动：平移　（横截面已放大显示；动画为慢放，实际振荡快得多）</string>
+       </property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QScrollArea" name="scroll_panel">
+     <property name="minimumSize">
+      <size>
+       <width>360</width>
+       <height>0</height>
+      </size>
+     </property>
+     <property name="maximumSize">
+      <size>
+       <width>360</width>
+       <height>16777215</height>
+      </size>
+     </property>
+     <property name="horizontalScrollBarPolicy">
+      <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOff</enum>
+     </property>
+     <property name="widgetResizable">
+      <bool>true</bool>
+     </property>
+     <widget class="QWidget" name="panel">
+      <property name="geometry">
+       <rect>
+        <x>0</x>
+        <y>0</y>
+        <width>344</width>
+        <height>1200</height>
+       </rect>
+      </property>
+      <layout class="QVBoxLayout" name="layout_panel">
+       <property name="leftMargin">
+        <number>4</number>
+       </property>
+       <property name="topMargin">
+        <number>0</number>
+       </property>
+       <property name="rightMargin">
+        <number>4</number>
+       </property>
+       <property name="bottomMargin">
+        <number>0</number>
+       </property>
+       <item>
+        <widget class="QGroupBox" name="group_shape">
+         <property name="title">
+          <string>① 电缆形状与尺寸</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_shape">
+          <item>
+           <widget class="QComboBox" name="combo_shape">
+            <item>
+             <property name="text">
+              <string>同轴电缆</string>
+             </property>
+            </item>
+            <item>
+             <property name="text">
+              <string>平行双线</string>
+             </property>
+            </item>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_a">
+            <layout class="QVBoxLayout" name="layout_a">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_a" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_a">
+                 <property name="text">
+                  <string>导体半径 a</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_a">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_a">
+               <property name="maximum">
+                <number>280</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_b">
+            <layout class="QVBoxLayout" name="layout_b">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_b" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_b">
+                 <property name="text">
+                  <string>外导体内半径 b</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_b">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_b">
+               <property name="maximum">
+                <number>300</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_D">
+            <layout class="QVBoxLayout" name="layout_D">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_D" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_D">
+                 <property name="text">
+                  <string>两线中心距 D</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_D">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_D">
+               <property name="maximum">
+                <number>300</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_eps">
+            <layout class="QVBoxLayout" name="layout_eps">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_eps" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_eps">
+                 <property name="text">
+                  <string>绝缘介质 εr</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_eps">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_eps">
+               <property name="maximum">
+                <number>180</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_work">
+         <property name="title">
+          <string>② 工作条件</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_work">
+          <item>
+           <widget class="QWidget" name="param_f">
+            <layout class="QVBoxLayout" name="layout_f">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_f" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_f">
+                 <property name="text">
+                  <string>信号频率 f</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_f">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_f">
+               <property name="maximum">
+                <number>600</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+               <property name="toolTip">
+                <string>对数刻度：1 MHz ~ 1 GHz</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_len">
+            <layout class="QVBoxLayout" name="layout_len">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_len" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_len">
+                 <property name="text">
+                  <string>电缆长度 l</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_len">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_len">
+               <property name="maximum">
+                <number>380</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_R">
+            <layout class="QVBoxLayout" name="layout_R">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_R" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_R">
+                 <property name="text">
+                  <string>负载电阻 R</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_R">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_R">
+               <property name="maximum">
+                <number>1000</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+               <property name="toolTip">
+                <string>最左 = 短路 (0 Ω)，最右 = 开路 (∞)，中间 1 Ω ~ 10 kΩ 对数刻度</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+          <item>
+           <layout class="QHBoxLayout" name="layout_load_buttons">
+            <item>
+             <widget class="QPushButton" name="btn_match">
+              <property name="text">
+               <string>匹配 R=Z0</string>
+              </property>
+              <property name="toolTip">
+               <string>把负载电阻设为当前电缆的特性阻抗 Z0</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="btn_short">
+              <property name="text">
+               <string>短路</string>
+              </property>
+             </widget>
+            </item>
+            <item>
+             <widget class="QPushButton" name="btn_open">
+              <property name="text">
+               <string>开路</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </item>
+          <item>
+           <widget class="QWidget" name="param_Rp">
+            <layout class="QVBoxLayout" name="layout_Rp">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_Rp" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_Rp">
+                 <property name="text">
+                  <string>导线电阻 R′（损耗）</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_Rp">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_Rp">
+               <property name="maximum">
+                <number>400</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_display">
+         <property name="title">
+          <string>③ 显示</string>
+         </property>
+         <layout class="QGridLayout" name="layout_display">
+          <item row="0" column="0">
+           <widget class="QCheckBox" name="chk_E">
+            <property name="text">
+             <string>电场 E</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QCheckBox" name="chk_H">
+            <property name="text">
+             <string>磁场 H</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QCheckBox" name="chk_S">
+            <property name="text">
+             <string>能流 S</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QCheckBox" name="chk_Q">
+            <property name="text">
+             <string>导体电荷</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0">
+           <widget class="QCheckBox" name="chk_curve">
+            <property name="text">
+             <string>电压/电流曲线</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QCheckBox" name="chk_shield">
+            <property name="text">
+             <string>外导体(半透明)</string>
+            </property>
+            <property name="checked">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="0">
+           <widget class="QPushButton" name="btn_play">
+            <property name="text">
+             <string>暂停</string>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="1">
+           <widget class="QPushButton" name="btn_view">
+            <property name="text">
+             <string>重置视角</string>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="0" colspan="2">
+           <widget class="QWidget" name="param_speed">
+            <layout class="QVBoxLayout" name="layout_speed">
+             <property name="spacing">
+              <number>0</number>
+             </property>
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>2</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>2</number>
+             </property>
+             <item>
+              <layout class="QHBoxLayout" name="row_speed" stretch="0,1">
+               <item>
+                <widget class="QLabel" name="lbl_speed">
+                 <property name="text">
+                  <string>动画速度</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <widget class="QLabel" name="val_speed">
+                 <property name="text">
+                  <string>—</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="styleSheet">
+                  <string notr="true">font-weight: bold; color: #1a4f8a;</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
+              <widget class="QSlider" name="slider_speed">
+               <property name="maximum">
+                <number>290</number>
+               </property>
+               <property name="orientation">
+                <enum>Qt::Orientation::Horizontal</enum>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_cs">
+         <property name="title">
+          <string>横截面上的场（静止截图）</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_cs_group">
+          <item>
+           <widget class="QWidget" name="cs_container">
+            <property name="minimumSize">
+             <size>
+              <width>0</width>
+              <height>250</height>
+             </size>
+            </property>
+            <layout class="QVBoxLayout" name="layout_cs">
+             <property name="leftMargin">
+              <number>0</number>
+             </property>
+             <property name="topMargin">
+              <number>0</number>
+             </property>
+             <property name="rightMargin">
+              <number>0</number>
+             </property>
+             <property name="bottomMargin">
+              <number>0</number>
+             </property>
+            </layout>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_info">
+         <property name="title">
+          <string>④ 读数与解释</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_info">
+          <item>
+           <widget class="QLabel" name="lbl_info">
+            <property name="textFormat">
+             <enum>Qt::TextFormat::RichText</enum>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+            <property name="textInteractionFlags">
+             <set>Qt::TextInteractionFlag::TextSelectableByMouse</set>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QGroupBox" name="group_paper">
+         <property name="title">
+          <string>⑤ 相关论文</string>
+         </property>
+         <layout class="QVBoxLayout" name="layout_paper">
+          <item>
+           <widget class="QLabel" name="lbl_paper">
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+            <property name="text">
+             <string>原理推导、算法说明、课堂演示流程与数值验证见配套论文。</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="btn_paper">
+            <property name="text">
+             <string>查看相关论文（PDF）</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="spacer_panel">
+         <property name="orientation">
+          <enum>Qt::Orientation::Vertical</enum>
+         </property>
+         <property name="sizeHint" stdset="0">
+          <size>
+           <width>20</width>
+           <height>40</height>
+          </size>
+         </property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>GLViewWidget</class>
+   <extends>QOpenGLWidget</extends>
+   <header>pyqtgraph.opengl</header>
+  </customwidget>
+ </customwidgets>
+ <resources />
+ <connections />
+</ui>
