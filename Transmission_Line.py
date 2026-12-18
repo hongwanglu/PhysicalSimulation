@@ -51,6 +51,16 @@
     匹配 → 行波，E、H 同相向负载移动，S 恒指向负载；
     短路/开路 → 驻波，E 与 H 在空间、时间上都错开 1/4 周期，S 来回振荡、平均为零；
     有导线电阻 → 波沿线衰减。
+
+四、界面文件
+----------------------------------------------------
+界面布局全部在 ui/transmission_line.ui 中，可用 Qt Designer 打开修改：
+    uv run pyside6-designer ui/transmission_line.ui
+修改并保存 .ui 后，重新生成 Python 界面代码（覆盖 ui/transmission_line_ui.py）：
+    uv run pyside6-uic ui/transmission_line.ui -o ui/transmission_line_ui.py
+本文件只负责物理计算、三维绘图、动画和信号连接。控件命名约定：
+    参数 X 的整块容器 param_X、标题 lbl_X、数值 val_X、滑块 slider_X（X = a, b, D, eps, f, len, R, Rp, speed）
+    滑块的步数（精细程度）= .ui 中 QSlider 的 maximum；物理范围、刻度方式、默认值在本文件 _init_widgets 中。
 """
 
 import sys
@@ -58,13 +68,14 @@ from pathlib import Path
 import numpy as np
 import matplotlib
 from PySide6 import QtWidgets
-from PySide6.QtCore import Qt, QTimer, Signal, QUrl
+from PySide6.QtCore import QTimer, Signal, QUrl, QObject
 from PySide6.QtGui import QFont, QDesktopServices
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
 from OpenGL import GL
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.figure import Figure
+from ui.transmission_line_ui import Ui_TransmissionLine   # 由 ui/transmission_line.ui 生成
 
 # 中文字体：按顺序尝试 Windows / macOS / Linux 常见中文字体，找不到时 matplotlib 会自动回退
 matplotlib.rcParams['font.sans-serif'] = [
@@ -112,6 +123,7 @@ MU0 = 4e-7 * np.pi              # 真空磁导率 (H/m)
 EPS0 = 8.8541878128e-12         # 真空介电常数 (F/m)
 SHAPE_COAX = "同轴电缆"
 SHAPE_TWIN = "平行双线"
+SHAPES = (SHAPE_COAX, SHAPE_TWIN)   # 与 .ui 中 combo_shape 的选项顺序一致（按序号取，不依赖文字）
 
 # 颜色约定（三维视图与截面图共用）：E 黄、H 青、S 品红；导体上 红 = 正电荷、蓝 = 负电荷
 COL_E = np.array([1.00, 0.82, 0.10])
@@ -344,42 +356,64 @@ def charge_colors(s, alpha=1.0):
     return np.concatenate([rgb, np.full((len(rgb), 1), alpha)], axis=1)
 
 
-def _lin(vmin, vmax, steps):
-    return (lambda p: vmin + (vmax - vmin) * p / steps,
-            lambda v: int(round((v - vmin) / (vmax - vmin) * steps)))
+# ======================================================================
+#          第三部分：案例主窗口（界面布局见 ui/transmission_line.ui）
+# ======================================================================
+
+# —— 滑块位置 ↔ 物理量 ——
+# 滑块只能输出 0 ~ steps 的整数（steps = .ui 中 QSlider 的 maximum）。
+# 下面每个函数返回 make(steps) → (位置→物理量, 物理量→位置)。
+def _lin(vmin, vmax):
+    """线性刻度。"""
+    def make(steps):
+        return (lambda p: vmin + (vmax - vmin) * p / steps,
+                lambda v: int(round((v - vmin) / (vmax - vmin) * steps)))
+    return make
 
 
-def _log(vmin, vmax, steps):
+def _log(vmin, vmax):
+    """对数刻度：适合跨几个数量级的量（如频率 1 MHz ~ 1 GHz）。"""
     la, lb = np.log10(vmin), np.log10(vmax)
-    return (lambda p: 10 ** (la + (lb - la) * p / steps),
-            lambda v: int(round((np.log10(v) - la) / (lb - la) * steps)))
+
+    def make(steps):
+        return (lambda p: 10 ** (la + (lb - la) * p / steps),
+                lambda v: int(round((np.log10(v) - la) / (lb - la) * steps)))
+    return make
 
 
-class ParamSlider(QtWidgets.QWidget):
-    """带标题和数值显示的可拖拽滑块。to_value/to_pos 定义滑块位置与物理量之间的映射（线性或对数）。"""
+def _load_scale(steps):
+    """负载电阻刻度：最左 = 短路 (0 Ω)，最右 = 开路 (∞)，中间 1 Ω ~ 10 kΩ 对数刻度。"""
+    n = steps - 2
+
+    def to_value(p):
+        if p <= 0:
+            return 0.0
+        if p >= steps:
+            return np.inf
+        return 10 ** (4.0 * (p - 1) / n)
+
+    def to_pos(R):
+        if R <= 0:
+            return 0
+        if np.isinf(R):
+            return steps
+        return int(np.clip(1 + round(n * np.log10(max(R, 1.0)) / 4.0), 1, steps - 1))
+    return to_value, to_pos
+
+
+class ParamSlider(QObject):
+    """把 .ui 里的一个 QSlider 和它的数值标签 QLabel 绑定成"物理量滑块"。
+    外观（标题文字、步数、提示）在 .ui 里改；物理范围、刻度方式、显示格式、默认值在代码里改。"""
     valueChanged = Signal(float)
 
-    def __init__(self, title, mapping, fmt, init, steps=1000, parent=None):
+    def __init__(self, slider, value_label, scale, fmt, init, parent=None):
         super().__init__(parent)
-        self._to_value, self._to_pos = mapping
+        self.slider, self.lbl_value = slider, value_label
+        self._to_value, self._to_pos = scale(slider.maximum())
         self._fmt = fmt
         self._value = init
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(0)
-        top = QtWidgets.QHBoxLayout()
-        self.lbl_title = QtWidgets.QLabel(title)
-        self.lbl_value = QtWidgets.QLabel()
-        self.lbl_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.lbl_value.setStyleSheet("font-weight: bold; color: #1a4f8a;")
-        top.addWidget(self.lbl_title)
-        top.addWidget(self.lbl_value, 1)
-        lay.addLayout(top)
-        self.slider = QtWidgets.QSlider(Qt.Horizontal)
-        self.slider.setRange(0, steps)
-        self.slider.setValue(int(np.clip(self._to_pos(init), 0, steps)))
-        self.slider.valueChanged.connect(self._on_slider)
-        lay.addWidget(self.slider)
+        self.slider.setValue(int(np.clip(self._to_pos(init), 0, slider.maximum())))
+        self.slider.valueChanged.connect(self._on_slider)    # 先摆好初始位置再连接，避免初始化时误触发
         self._update_label()
 
     def _on_slider(self, pos):
@@ -407,23 +441,6 @@ class ParamSlider(QtWidgets.QWidget):
         self._update_label()
 
 
-# 负载电阻滑块：最左 = 短路 (0 Ω)，最右 = 开路 (∞)，中间 1 Ω ~ 10 kΩ 对数刻度
-def _load_to_value(p):
-    if p <= 0:
-        return 0.0
-    if p >= 1000:
-        return np.inf
-    return 10 ** (4.0 * (p - 1) / 998.0)
-
-
-def _load_to_pos(R):
-    if R <= 0:
-        return 0
-    if np.isinf(R):
-        return 1000
-    return int(np.clip(1 + round(998 * np.log10(max(R, 1.0)) / 4.0), 1, 999))
-
-
 # 让场线在导体之后、半透明外屏蔽层之前绘制，并用"加色"混合：场越强越亮，场为零时完全消失
 FIELD_GL_OPTIONS = {
     GL.GL_DEPTH_TEST: True,
@@ -433,18 +450,20 @@ FIELD_GL_OPTIONS = {
 }
 
 
-class Cable3DPage(QtWidgets.QWidget):
-    """三维电缆页面：可拖拽旋转的电缆模型 + 动态显示的 E、H、S 和表面电荷。"""
+class transmission_line_frame(QtWidgets.QWidget, Ui_TransmissionLine):
+    """传输线问题模拟：三维电缆中的电场、磁场、能流与电荷（滑块调参，鼠标拖动旋转视角）。
+    全部控件由 setupUi 按 ui/transmission_line.ui 创建；本类负责绑定滑块、三维场景、物理计算与动画。"""
 
     SX = 4.0     # 纵向显示比例：1 m 电缆 → 4 个显示单位（地面网格一格 = 1 m）
     ST = 0.9     # 横向显示比例：1 mm → 0.9 个显示单位（横截面被放大了约 40 倍，便于观察）
 
     def __init__(self, parent=None):
-        super().__init__(parent)
+        super(transmission_line_frame, self).__init__(parent)
+        self.setupUi(self)          # 创建 .ui 中的全部控件（self.view、self.slider_a、self.btn_match ……）
         self.phase = 0.0            # 动画中的 ωt
         self.playing = True
         self._geom_key = None
-        self._build_ui()
+        self._init_widgets()
         self._build_scene()
         self.rebuild()
         # 初始负载取为"匹配"（R = Z0），先看最简单的行波
@@ -455,125 +474,27 @@ class Cable3DPage(QtWidgets.QWidget):
         self.timer.timeout.connect(self._tick)
 
     # ------------------------------------------------------------------
-    #                              界面
+    #          界面初始化：绑定滑块、放入 matplotlib 画布、连接信号
     # ------------------------------------------------------------------
-    def _build_ui(self):
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-
-        left = QtWidgets.QVBoxLayout()
-        header = QtWidgets.QLabel(
-            "<b>电报方程</b>　∂v/∂z = −R′i − L′∂i/∂t，　∂i/∂z = −C′∂v/∂t　　"
-            "<span style='color:#ffd21a'>■ 电场 E</span>　<span style='color:#26e6ff'>■ 磁场 H</span>　"
-            "<span style='color:#ff4de6'>■ 能流 S</span>　导体：<span style='color:#ff4030'>红 = 正电荷</span>"
-            "　<span style='color:#4d7dff'>蓝 = 负电荷</span>")
-        header.setTextFormat(Qt.RichText)
-        header.setWordWrap(True)
-        header.setStyleSheet("background:#0c101c; color:#e8e8e8; padding:6px; font-size:13px;")
-        left.addWidget(header)
-
-        self.view = gl.GLViewWidget()
-        self.view.setBackgroundColor((12, 16, 28))
-        self.view.setMinimumSize(420, 320)
-        left.addWidget(self.view, 1)
-
-        tip = QtWidgets.QLabel("鼠标左键拖动：旋转视角　滚轮：缩放　Ctrl/中键 + 拖动：平移　"
-                               "（横截面已放大显示；动画为慢放，实际振荡快得多）")
-        tip.setStyleSheet("color:#555; font-size:11px;")
-        left.addWidget(tip)
-        lay.addLayout(left, 1)
-
-        # —— 右侧控制面板（可滚动） ——
-        panel = QtWidgets.QWidget()
-        pl = QtWidgets.QVBoxLayout(panel)
-        pl.setContentsMargins(4, 0, 4, 0)
-
-        g1 = QtWidgets.QGroupBox("① 电缆形状与尺寸")
-        l1 = QtWidgets.QVBoxLayout(g1)
-        self.combo_shape = QtWidgets.QComboBox()
-        self.combo_shape.addItems([SHAPE_COAX, SHAPE_TWIN])
-        l1.addWidget(self.combo_shape)
-        self.sl_a = ParamSlider("导体半径 a", _lin(0.2, 3.0, 280), lambda v: f"{v:.2f} mm", 0.5, 280)
-        self.sl_b = ParamSlider("外导体内半径 b", _lin(0.5, 8.0, 300), lambda v: f"{v:.2f} mm", 1.75, 300)
-        self.sl_D = ParamSlider("两线中心距 D", _lin(1.0, 16.0, 300), lambda v: f"{v:.2f} mm", 6.0, 300)
-        self.sl_eps = ParamSlider("绝缘介质 εr", _lin(1.0, 10.0, 180), lambda v: f"{v:.2f}", 2.25, 180)
-        for w in (self.sl_a, self.sl_b, self.sl_D, self.sl_eps):
-            l1.addWidget(w)
-        pl.addWidget(g1)
-
-        g2 = QtWidgets.QGroupBox("② 工作条件")
-        l2 = QtWidgets.QVBoxLayout(g2)
-        self.sl_f = ParamSlider("信号频率 f", _log(1e6, 1e9, 600), self._fmt_freq, 100e6, 600)
-        self.sl_len = ParamSlider("电缆长度 l", _lin(0.5, 10.0, 380), lambda v: f"{v:.2f} m", 3.0, 380)
-        self.sl_R = ParamSlider("负载电阻 R", (_load_to_value, _load_to_pos), self._fmt_load, 50.0, 1000)
-        l2.addWidget(self.sl_f)
-        l2.addWidget(self.sl_len)
-        l2.addWidget(self.sl_R)
-        brow = QtWidgets.QHBoxLayout()
-        self.btn_match = QtWidgets.QPushButton("匹配 R=Z0")
-        self.btn_short = QtWidgets.QPushButton("短路")
-        self.btn_open = QtWidgets.QPushButton("开路")
-        for b in (self.btn_match, self.btn_short, self.btn_open):
-            brow.addWidget(b)
-        l2.addLayout(brow)
-        self.sl_Rp = ParamSlider("导线电阻 R′（损耗）", _lin(0.0, 20.0, 400), lambda v: f"{v:.2f} Ω/m", 0.0, 400)
-        l2.addWidget(self.sl_Rp)
-        pl.addWidget(g2)
-
-        g3 = QtWidgets.QGroupBox("③ 显示")
-        l3 = QtWidgets.QGridLayout(g3)
-        self.chk_E = QtWidgets.QCheckBox("电场 E")
-        self.chk_H = QtWidgets.QCheckBox("磁场 H")
-        self.chk_S = QtWidgets.QCheckBox("能流 S")
-        self.chk_Q = QtWidgets.QCheckBox("导体电荷")
-        self.chk_curve = QtWidgets.QCheckBox("电压/电流曲线")
-        self.chk_shield = QtWidgets.QCheckBox("外导体(半透明)")
-        for k, c in enumerate((self.chk_E, self.chk_H, self.chk_S, self.chk_Q, self.chk_curve, self.chk_shield)):
-            c.setChecked(True)
-            l3.addWidget(c, k // 2, k % 2)
-        self.btn_play = QtWidgets.QPushButton("暂停")
-        self.btn_view = QtWidgets.QPushButton("重置视角")
-        l3.addWidget(self.btn_play, 3, 0)
-        l3.addWidget(self.btn_view, 3, 1)
-        self.sl_speed = ParamSlider("动画速度", _lin(0.1, 3.0, 290), lambda v: f"{v:.1f} ×", 1.0, 290)
-        l3.addWidget(self.sl_speed, 4, 0, 1, 2)
-        pl.addWidget(g3)
-
-        g4 = QtWidgets.QGroupBox("横截面上的场（静止截图）")
-        l4 = QtWidgets.QVBoxLayout(g4)
+    def _init_widgets(self):
+        # 横截面示意图：matplotlib 画布放进 .ui 中预留的 cs_container
         self.fig_cs = Figure(figsize=(3.2, 2.9))
         self.canvas_cs = FigureCanvas(self.fig_cs)
-        self.canvas_cs.setMinimumHeight(250)
         self.ax_cs = self.fig_cs.add_subplot(111)
-        l4.addWidget(self.canvas_cs)
-        pl.addWidget(g4)
+        self.layout_cs.addWidget(self.canvas_cs)
 
-        g5 = QtWidgets.QGroupBox("④ 读数与解释")
-        l5 = QtWidgets.QVBoxLayout(g5)
-        self.lbl_info = QtWidgets.QLabel()
-        self.lbl_info.setWordWrap(True)
-        self.lbl_info.setTextFormat(Qt.RichText)
-        self.lbl_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        l5.addWidget(self.lbl_info)
-        pl.addWidget(g5)
-
-        g6 = QtWidgets.QGroupBox("⑤ 相关论文")
-        l6 = QtWidgets.QVBoxLayout(g6)
-        lbl_paper = QtWidgets.QLabel("原理推导、算法说明、课堂演示流程与数值验证见配套论文。")
-        lbl_paper.setWordWrap(True)
-        l6.addWidget(lbl_paper)
-        self.btn_paper = QtWidgets.QPushButton("查看相关论文（PDF）")
+        # 滑块 → 物理量：ParamSlider(滑块, 数值标签, 刻度, 显示格式, 默认值)
+        mm = lambda v: f"{v:.2f} mm"
+        self.sl_a = ParamSlider(self.slider_a, self.val_a, _lin(0.2, 3.0), mm, 0.5, self)
+        self.sl_b = ParamSlider(self.slider_b, self.val_b, _lin(0.5, 8.0), mm, 1.75, self)
+        self.sl_D = ParamSlider(self.slider_D, self.val_D, _lin(1.0, 16.0), mm, 6.0, self)
+        self.sl_eps = ParamSlider(self.slider_eps, self.val_eps, _lin(1.0, 10.0), lambda v: f"{v:.2f}", 2.25, self)
+        self.sl_f = ParamSlider(self.slider_f, self.val_f, _log(1e6, 1e9), self._fmt_freq, 100e6, self)
+        self.sl_len = ParamSlider(self.slider_len, self.val_len, _lin(0.5, 10.0), lambda v: f"{v:.2f} m", 3.0, self)
+        self.sl_R = ParamSlider(self.slider_R, self.val_R, _load_scale, self._fmt_load, 50.0, self)
+        self.sl_Rp = ParamSlider(self.slider_Rp, self.val_Rp, _lin(0.0, 20.0), lambda v: f"{v:.2f} Ω/m", 0.0, self)
+        self.sl_speed = ParamSlider(self.slider_speed, self.val_speed, _lin(0.1, 3.0), lambda v: f"{v:.1f} ×", 1.0, self)
         self.btn_paper.setToolTip(str(PAPER_PDF))
-        l6.addWidget(self.btn_paper)
-        pl.addWidget(g6)
-        pl.addStretch()
-
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(panel)
-        scroll.setFixedWidth(360)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        lay.addWidget(scroll)
 
         # —— 信号连接：拖动任何滑块都实时重算 ——
         for w in (self.sl_a, self.sl_b, self.sl_D, self.sl_eps, self.sl_f, self.sl_len, self.sl_R, self.sl_Rp):
@@ -611,10 +532,13 @@ class Cable3DPage(QtWidgets.QWidget):
         tag = "（≈匹配）" if z0 and abs(R - z0) / z0 < 0.03 else ""
         return f"{R:.4g} Ω{tag}"
 
+    def _shape(self):
+        return SHAPES[self.combo_shape.currentIndex()]
+
     def _on_shape_changed(self, *_, emit=True):
-        coax = self.combo_shape.currentText() == SHAPE_COAX
-        self.sl_b.setVisible(coax)
-        self.sl_D.setVisible(not coax)
+        coax = self._shape() == SHAPE_COAX
+        self.param_b.setVisible(coax)        # 同轴线才有外导体半径 b
+        self.param_D.setVisible(not coax)    # 双线才有中心距 D
         self.chk_shield.setVisible(coax)
         if emit:
             self.rebuild()
@@ -625,6 +549,7 @@ class Cable3DPage(QtWidgets.QWidget):
     # ------------------------------------------------------------------
     def _build_scene(self):
         v = self.view
+        v.setBackgroundColor((12, 16, 28))
         dummy = gl.MeshData(vertexes=np.zeros((3, 3)), faces=np.array([[0, 1, 2]]))
         self.grid = gl.GLGridItem(color=(120, 130, 160, 70))
         v.addItem(self.grid)
@@ -674,7 +599,7 @@ class Cable3DPage(QtWidgets.QWidget):
     #                      参数 → 物理量 → 场景几何
     # ------------------------------------------------------------------
     def params(self):
-        shape = self.combo_shape.currentText()
+        shape = self._shape()
         a = self.sl_a.value()
         if shape == SHAPE_COAX:
             s = max(self.sl_b.value(), 1.1 * a)     # 保证 b > a
@@ -1020,22 +945,6 @@ class Cable3DPage(QtWidgets.QWidget):
         if p["Rp"] > 0:
             notes.append("导线有电阻时，波一边走一边变弱（电压曲线越往右越小），一部分能量变成了热。")
         self.lbl_info.setText("<br>".join(lines) + "<br><br>" + "<br>".join(notes))
-
-
-# ======================================================================
-#                      第三部分：案例主窗口
-# ======================================================================
-
-class transmission_line_frame(QtWidgets.QWidget):
-    """传输线问题模拟：三维电缆中的电场、磁场、能流与电荷（滑块调参，鼠标拖动旋转视角）。"""
-
-    def __init__(self, parent=None):
-        super(transmission_line_frame, self).__init__(parent)
-        self.setWindowTitle("传输线问题模拟")
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.page3d = Cable3DPage()
-        layout.addWidget(self.page3d)
 
 
 if __name__ == "__main__":
