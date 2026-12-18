@@ -1,0 +1,629 @@
+"""最大熵反演每格点、每自旋态密度 N(omega)。只做后处理，不运行DQMC。
+
+输入沿用本项目正号约定 G(tau)=<c(tau)c^dagger(0)>：
+G(tau)=integral exp(-tau*omega)/(1+exp(-beta*omega))*N(omega) d omega。
+目标 Q=chi^2/2-alpha*S，N>=0，integral N d omega=1。
+使用离散谱质量的相对熵、硬归一化和凸对偶Newton法，不是直接矩阵求逆。
+"""
+from __future__ import annotations
+from dataclasses import dataclass, asdict
+from pathlib import Path
+import argparse
+import csv
+import json
+import warnings
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.linalg import solve, LinAlgWarning
+from scipy.special import logsumexp
+from scipy.signal import savgol_filter
+
+
+@dataclass
+class MaxEntConfig:
+    omega_min: float = -10.0
+    omega_max: float = 10.0
+    n_omega: int = 401
+    alpha_max: float = 1e8
+    alpha_min: float = 1e-2
+    n_alpha: int = 61
+    alpha_rule: str = 'chi2_kink'  # chi2_kink / discrepancy / manual
+    manual_alpha: float | None = None
+    covariance_mode: str = 'shrinkage'  # full / shrinkage / diagonal
+    covariance_shrinkage: float = 0.10
+    error_floor: float = 0.0       # 绝对G误差；0表示不额外添加误差
+    default_model: str = 'flat'    # flat / gaussian
+    default_width: float = 3.0
+    convention: str = 'positive'   # positive匹配本项目；negative适配常用负号G
+    drop_endpoints: bool = True   # 本项目端点含精确约束，通常有零统计误差
+    kernel_svd_rtol: float = 1e-12
+    max_iterations: int = 400
+    dual_gap_tolerance: float = 1e-10
+
+
+def quadrature_weights(omega):
+    """梯形积分权重。谱密度N乘此权重，得到离散谱质量。"""
+    w = np.asarray(omega, float)
+    if w.ndim != 1 or len(w)<5 or np.any(np.diff(w)<=0):
+        raise ValueError('omega必须是至少五点的严格递增一维网格')
+    result = np.empty_like(w)
+    result[0] = .5*(w[1]-w[0])
+    result[-1] = .5*(w[-1]-w[-2])
+    result[1:-1] = .5*(w[2:]-w[:-2])
+    return result
+
+
+def fermion_kernel(tau, omega, beta):
+    """稳定计算正号费米子核。这里不包含积分权重。"""
+    tau, omega = np.asarray(tau,float), np.asarray(omega,float)
+    if beta<=0 or np.any(tau < -1e-12) or np.any(tau>beta+1e-12):
+        raise ValueError('需要beta>0且0<=tau<=beta')
+    return np.exp(-tau[:,None]*omega[None,:]
+                  - np.logaddexp(0.,-beta*omega)[None,:])
+
+
+def _find_params(path):
+    """只读相邻元数据，不猜测U或beta。"""
+    path=Path(path)
+    for p in [path.parent/'summary.json',path.parent/'metadata.json',
+              path.parent.parent/'metadata.json']:
+        if p.is_file():
+            obj=json.loads(p.read_text(encoding='utf-8'))
+            return obj.get('params',{})
+    return {}
+
+
+def _from_bin_means(tau, beta, bins, metadata):
+    bins=np.asarray(bins,float)
+    if bins.ndim!=2 or bins.shape[1]!=len(tau) or len(bins)<2:
+        raise ValueError('至少两个独立程度足够的统计箱，形状为(箱数,tau点数)')
+    covariance=np.cov(bins,rowvar=False,ddof=1)/len(bins)
+    return {'tau':np.asarray(tau,float),'beta':float(beta),
+            'G':bins.mean(axis=0),'covariance':covariance,
+            'error':np.sqrt(np.maximum(0,np.diag(covariance))),
+            'bin_means':bins,'metadata':metadata}
+
+
+def load_input(path, beta=None, bins=20):
+    """读取谱输入NPZ、G_local_tau.csv，或已有DQMC记录目录。
+
+    不接受自旋关联文件panel_a_dqmc.csv。目录方式只读取现成矩阵，不演化。
+    """
+    if path is None:
+        raise ValueError('请提供单粒子G输入文件或DQMC记录目录')
+    path=Path(path).expanduser().resolve()
+    if path.is_dir():
+        if (path/'G_local_spectral_input.npz').is_file():
+            return load_input(path/'G_local_spectral_input.npz',beta,bins)
+        if (path/'analysis/G_local_spectral_input.npz').is_file():
+            return load_input(path/'analysis/G_local_spectral_input.npz',beta,bins)
+        if not (path/'green_forward.npy').is_file():
+            raise FileNotFoundError('目录中没有谱输入或green_forward.npy')
+        meta=json.loads((path/'metadata.json').read_text(encoding='utf-8'))
+        if meta.get('status')!='complete':
+            raise ValueError('该DQMC记录尚未完整写入')
+        p=meta['params']
+        if beta is not None and not np.isclose(beta,p['beta']):
+            raise ValueError('输入beta与记录元数据不一致')
+        forward=np.load(path/'green_forward.npy',mmap_mode='r')
+        number=int(meta['dynamic_records_written'])
+        if number<2:
+            raise ValueError('非等时记录不足，无法估计统计误差')
+        local=np.empty((number,forward.shape[2]))
+        for j in range(number):
+            local[j]=np.diagonal(forward[j],axis1=-2,axis2=-1).mean(axis=(0,2))
+        bins=min(int(bins),number)
+        size=number//bins
+        block=local[:bins*size].reshape(bins,size,-1).mean(axis=1)
+        return _from_bin_means(np.load(path/'tau.npy'),p['beta'],block,
+                               {'source':str(path),'params':p,'records_per_bin':size})
+    if not path.is_file():
+        raise FileNotFoundError(f'找不到输入文件：{path}')
+    params=_find_params(path)
+    if path.suffix.lower()=='.npz':
+        with np.load(path,allow_pickle=False) as z:
+            if not {'tau','G_local','beta'}.issubset(z.files):
+                raise ValueError('需要G_local_spectral_input.npz；不能用C_Q(tau)替代单粒子G')
+            stored_beta=float(z['beta'])
+            if beta is not None and not np.isclose(beta,stored_beta):
+                raise ValueError('输入beta与NPZ中的beta不一致')
+            data={'tau':np.array(z['tau'],float),'beta':stored_beta,
+                  'G':np.array(z['G_local'],float),
+                  'metadata':{'source':str(path),'params':params}}
+            if 'error' in z:
+                data['error']=np.array(z['error'],float)
+            if 'covariance_of_mean' in z:
+                data['covariance']=np.array(z['covariance_of_mean'],float)
+            if 'bin_means' in z:
+                data['bin_means']=np.array(z['bin_means'],float)
+            return data
+    if path.suffix.lower()=='.csv':
+        if beta is None:
+            raise ValueError('CSV输入请显式提供beta，以免误解只包含半段tau的数据')
+        z=np.genfromtxt(path,delimiter=',',names=True,encoding='utf-8-sig')
+        names=z.dtype.names or ()
+        if any('chi' in name.lower() or 'C_Q' in name for name in names):
+            raise ValueError('这是自旋关联数据，不是单粒子G_local(tau)')
+        gkey=next((k for k in ['G_local_positive','G_local','G'] if k in names),None)
+        ekey=next((k for k in ['standard_error','error','sigma'] if k in names),None)
+        if 'tau' not in names or gkey is None or ekey is None:
+            raise ValueError('CSV需含tau,G_local_positive,standard_error三列')
+        return {'tau':np.atleast_1d(z['tau']), 'G':np.atleast_1d(z[gkey]),
+                'error':np.atleast_1d(z[ekey]), 'beta':float(beta),
+                'metadata':{'source':str(path),'params':params}}
+    raise ValueError('输入应为NPZ、CSV或DQMC记录目录')
+
+
+def prepare_data(data, config):
+    """明确执行端点筛选及用户指定的协方差处理，不强制粒子空穴对称。"""
+    tau=np.array(data['tau'],dtype=float,copy=True)
+    g=np.array(data['G'],dtype=float,copy=True)
+    beta=float(data['beta'])
+    if tau.ndim!=1 or g.shape!=tau.shape or len(tau)<5:
+        raise ValueError('tau和G必须为相同长度的一维数组，至少五点')
+    if np.any(np.diff(tau)<=0) or not np.all(np.isfinite(g)):
+        raise ValueError('tau应严格递增，G不能含NaN或inf')
+    if config.convention=='negative':
+        g=-g
+    elif config.convention!='positive':
+        raise ValueError('convention只能为positive或negative')
+    if np.mean(g)<0:
+        raise ValueError('G总体为负：请检查convention；本项目原记录使用positive')
+    if 'covariance' in data:
+        cov=np.array(data['covariance'],float,copy=True)
+    elif 'error' in data:
+        cov=np.diag(np.asarray(data['error'],float)**2)
+    else:
+        raise ValueError('需要统计误差或均值协方差；不能无误差反演')
+    if cov.shape!=(len(tau),len(tau)) or not np.all(np.isfinite(cov)):
+        raise ValueError('协方差矩阵形状或有限性不正确')
+    if np.any(np.diag(cov)<0):
+        raise ValueError('协方差对角元不能为负')
+    cov=.5*(cov+cov.T)
+    selected=np.ones(len(tau),dtype=bool)
+    if config.drop_endpoints:
+        selected &= ~np.isclose(tau,0.,atol=1e-12,rtol=0)
+        selected &= ~np.isclose(tau,beta,atol=1e-12,rtol=0)
+    if selected.sum()<5:
+        raise ValueError('去除端点后少于五个tau点')
+    c=cov[np.ix_(selected,selected)]
+    diagonal=np.diag(np.diag(c))
+    mode=config.covariance_mode
+    if mode=='diagonal':
+        c=diagonal
+    elif mode=='shrinkage':
+        lam=config.covariance_shrinkage
+        if not 0<=lam<=1:
+            raise ValueError('covariance_shrinkage应位于0到1')
+        c=(1-lam)*c+lam*diagonal
+    elif mode!='full':
+        raise ValueError('covariance_mode应为full、shrinkage或diagonal')
+    if config.error_floor<0:
+        raise ValueError('error_floor必须非负')
+    c=c+config.error_floor**2*np.eye(len(c))
+    values,vectors=np.linalg.eigh(c)
+    largest=float(values[-1])
+    if largest<=0 or values[0]<=max(largest*1e-14,0):
+        raise ValueError('协方差为零、奇异或严重病态。完整协方差需要足够统计箱；'
+                         '可显式使用shrinkage，或为解析测试数据显式指定error_floor。')
+    whitening=vectors.T/np.sqrt(values)[:,None]
+    notes=[]
+    nbin=len(data.get('bin_means',[]))
+    if nbin and nbin<20:
+        notes.append(f'只有{nbin}个统计箱，谱的统计可靠性有限。')
+    if mode=='shrinkage':
+        notes.append(f'明确使用协方差收缩lambda={config.covariance_shrinkage:g}，未改变DQMC采样。')
+    if config.error_floor:
+        notes.append(f'明确加入绝对误差下限{config.error_floor:g}，按平方加到协方差对角。')
+    return {'tau_all':tau,'G_all':g,'covariance_all':cov,'selected':selected,
+            'tau':tau[selected],'G':g[selected],'covariance':c,'W':whitening,
+            'beta':beta,'notes':notes,
+            'covariance_original_rank':int(np.linalg.matrix_rank(cov[np.ix_(selected,selected)])),
+            'covariance_used_condition':float(values[-1]/values[0])}
+
+
+def solve_dual_maxent(K, g, model_mass, alpha, start, config):
+    """归一化MaxEnt的凸对偶。只优化数据空间的变量v。
+
+    p_j=m_j exp[-(K^T v)_j]/Z，故p>=0、sum p=1。
+    对偶D(v)=alpha*v^2/2+g.v+log Z，Hessian正定。
+    原始-对偶差精确等于 |alpha*v+g-Kp|^2/2。
+    """
+    v=np.zeros(len(g)) if start is None else start.copy()
+    logm=np.log(model_mass)
+    regularized_steps=0
+    def state(x,hessian=False):
+        z=logm-K.T@x
+        logz=logsumexp(z)
+        mass=np.exp(z-logz)
+        fitted=K@mass
+        grad=alpha*x+g-fitted
+        value=.5*alpha*np.dot(x,x)+np.dot(g,x)+logz
+        if not hessian:
+            return value,grad,mass
+        centered=K-fitted[:,None]
+        h=(centered*mass[None,:])@centered.T+alpha*np.eye(len(g))
+        return value,grad,mass,h
+    converged=False
+    for iteration in range(config.max_iterations):
+        value,grad,mass,hessian=state(v,True)
+        residual=K@mass-g
+        kl=float(np.sum(mass*np.log(np.maximum(mass,1e-300)/model_mass)))
+        primal=.5*np.dot(residual,residual)+alpha*kl
+        gap=.5*np.dot(grad,grad)
+        if gap<=config.dual_gap_tolerance*max(1.,primal):
+            converged=True
+            break
+        scale=np.sqrt(np.diag(hessian))
+        h=hessian/scale[:,None]/scale[None,:]
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error',LinAlgWarning)
+                step=solve(h,grad/scale,assume_a='pos',check_finite=False)/scale
+        except (np.linalg.LinAlgError,LinAlgWarning):
+            # 只稳定Newton方向，不改变MaxEnt目标函数。
+            step=np.linalg.lstsq(h+1e-12*np.eye(len(g)),grad/scale,rcond=1e-14)[0]/scale
+            regularized_steps+=1
+        descent=float(np.dot(grad,step))
+        if not np.isfinite(descent) or descent<=0:
+            step=grad/(scale*scale)
+            descent=float(np.dot(grad,step))
+        length=1.
+        for _ in range(50):
+            trial=v-length*step
+            new_value,_,_=state(trial)
+            if new_value<=value-1e-4*length*descent+1e-12*max(1.,abs(value)):
+                v=trial
+                break
+            length*=.5
+        else:
+            break
+    _,grad,mass=state(v)
+    residual=K@mass-g
+    kl=float(np.sum(mass*np.log(np.maximum(mass,1e-300)/model_mass)))
+    primal=float(.5*np.dot(residual,residual)+alpha*kl)
+    gap=float(.5*np.dot(grad,grad))
+    converged |= gap<=config.dual_gap_tolerance*max(1.,primal)
+    return mass,v,{'iterations':iteration+1,'dual_gap':gap,
+                   'converged':bool(converged),'linear_solve_regularizations':regularized_steps}
+
+
+def select_alpha(alphas, chi2, converged, n_data, rule, manual_alpha=None):
+    """alpha拐点是诊断性选择，不是谱误差保证。另输出历史chi2准则候选。"""
+    valid=np.flatnonzero(converged & np.isfinite(chi2))
+    if not len(valid):
+        raise RuntimeError('所有alpha优化均未收敛，请检查数据、误差和扫描范围')
+    discrepancy=int(valid[np.argmin(abs(np.log(np.maximum(chi2[valid],1e-300)/n_data)))])
+    curvature=np.full(len(alphas),np.nan)
+    notes=[]
+    if rule=='manual':
+        if manual_alpha is None or manual_alpha<=0:
+            raise ValueError('manual模式需提供正的manual_alpha')
+        chosen=int(np.argmin(abs(np.log(alphas/manual_alpha))))
+        if not converged[chosen]:
+            raise RuntimeError('手动指定的alpha未收敛；请查看alpha扫描，不能自动换成另一个值')
+        return chosen,discrepancy,curvature,notes,'manual'
+    if rule=='discrepancy':
+        return discrepancy,discrepancy,curvature,notes,'discrepancy'
+    if rule!='chi2_kink':
+        raise ValueError('alpha_rule应为chi2_kink、discrepancy或manual')
+    # alpha数组是从大到小，拐点分析改为从小到大。
+    indices=valid[np.argsort(alphas[valid])]
+    if len(indices)>=11:
+        x=np.log(alphas[indices])
+        y=np.log(np.maximum(chi2[indices],1e-300))
+        window=min(9,len(indices) if len(indices)%2 else len(indices)-1)
+        smooth=savgol_filter(y,window,3)
+        slope=np.gradient(smooth,x)
+        second=np.gradient(slope,x)
+        curv=second/(1+slope*slope)**1.5
+        curvature[indices]=curv
+        eligible=np.ones(len(indices),dtype=bool)
+        eligible[:3]=False;eligible[-3:]=False
+        eligible &= (curv>0)&(slope>.03)
+        eligible &= (chi2[indices]>1.02*np.min(chi2[indices]))
+        eligible &= (chi2[indices]<.98*np.max(chi2[indices]))
+        if np.any(eligible):
+            candidates=np.flatnonzero(eligible)
+            chosen=int(indices[candidates[np.argmax(curv[candidates])]])
+            return chosen,discrepancy,curvature,notes,'chi2_kink'
+    notes.append('未识别出可靠的正曲率拐点；暂用chi2接近数据点数的候选。'
+                 '需要扩大alpha范围或手动检查，不能把此谱视为已经确认。')
+    return discrepancy,discrepancy,curvature,notes,'discrepancy_fallback'
+
+
+def invert_dos(data, config=None, progress=True):
+    config=MaxEntConfig() if config is None else config
+    if config.omega_max<=config.omega_min or config.n_omega<21:
+        raise ValueError('频率范围不正确，或n_omega少于21')
+    if not 0<config.alpha_min<config.alpha_max or config.n_alpha<11:
+        raise ValueError('需alpha_max>alpha_min>0且n_alpha>=11')
+    if config.max_iterations<1 or not 0<config.kernel_svd_rtol<1:
+        raise ValueError('max_iterations>=1，kernel_svd_rtol应位于0和1之间')
+    prepared=prepare_data(data,config)
+    omega=np.linspace(config.omega_min,config.omega_max,config.n_omega)
+    weights=quadrature_weights(omega)
+    default=np.ones_like(omega)
+    if config.default_model=='gaussian':
+        if config.default_width<=0:
+            raise ValueError('default_width需为正')
+        default=np.exp(-.5*(omega/config.default_width)**2)
+    elif config.default_model!='flat':
+        raise ValueError('default_model应为flat或gaussian')
+    default=np.maximum(default,np.finfo(float).tiny)
+    default/=np.dot(default,weights)
+    model_mass=default*weights
+    K=fermion_kernel(prepared['tau'],omega,prepared['beta'])
+    kw=prepared['W']@K
+    gw=prepared['W']@prepared['G']
+    u,s,vh=np.linalg.svd(kw,full_matrices=False)
+    keep=s>s[0]*config.kernel_svd_rtol
+    reduced_k=s[keep,None]*vh[keep]
+    reduced_g=u[:,keep].T@gw
+    alphas=np.logspace(np.log10(config.alpha_max),np.log10(config.alpha_min),config.n_alpha)
+    if config.manual_alpha is not None:
+        if config.manual_alpha<=0:
+            raise ValueError('manual_alpha需为正')
+        alphas=np.array(sorted(set(alphas.tolist()+[config.manual_alpha]),reverse=True))
+    spectra=[];chi2=[];entropy=[];solver=[];start=None
+    for i,alpha in enumerate(alphas):
+        mass,start,audit=solve_dual_maxent(reduced_k,reduced_g,model_mass,alpha,start,config)
+        spectra.append(mass/weights)
+        chi2.append(float(np.dot(kw@mass-gw,kw@mass-gw)))
+        entropy.append(-float(np.sum(mass*np.log(np.maximum(mass,1e-300)/model_mass))))
+        solver.append(audit)
+        if progress and (i%max(1,len(alphas)//10)==0 or i==len(alphas)-1):
+            print(f'MaxEnt {i+1}/{len(alphas)}: alpha={alpha:.3g}, '
+                  f'chi2={chi2[-1]:.5g}, converged={audit["converged"]}')
+    spectra=np.asarray(spectra);chi2=np.asarray(chi2)
+    success=np.array([x['converged'] for x in solver])
+    selected,discrepancy,curvature,notes,selection=select_alpha(
+        alphas,chi2,success,len(prepared['tau']),config.alpha_rule,config.manual_alpha)
+    dos=spectra[selected]
+    fitted=fermion_kernel(prepared['tau_all'],omega,prepared['beta'])@(dos*weights)
+    fitted_used=K@(dos*weights)
+    whitened=prepared['W']@(fitted_used-prepared['G'])
+    edge=((omega<config.omega_min+.1*np.ptp(omega))
+          |(omega>config.omega_max-.1*np.ptp(omega)))
+    edge_mass=float(np.dot(dos[edge],weights[edge]))
+    notes=prepared['notes']+notes
+    if edge_mass>.05:
+        notes.append('超过5%的谱重位于频率窗口边缘20%区域；应检查更宽窗口和默认模型。')
+    if not success.all():
+        notes.append('部分alpha未收敛；自动选择已排除这些点，详见alpha_scan.csv。')
+    if selected in [0,len(alphas)-1]:
+        notes.append('选中alpha位于扫描端点，需要扩展alpha范围。')
+    min_chi_per_data=float(np.min(chi2[success])/len(prepared['tau']))
+    if min_chi_per_data>3:
+        notes.append('即使最小chi2/数据点也大于3（启发式诊断阈值）。'
+                     '请检查统计收敛、协方差估计、误差和频率窗口；不能直接解释该谱的峰。')
+    elif chi2[selected]/len(prepared['tau'])>3:
+        notes.append('自动候选的chi2/数据点大于3（启发式诊断阈值）；'
+                     '请检查alpha扫描并比较手动选择，自动候选并非可信度保证。')
+    report={
+        'config':asdict(config),'input_metadata':data.get('metadata',{}),
+        'beta':prepared['beta'],'n_data_used':len(prepared['tau']),
+        'kernel_modes_retained':int(keep.sum()),
+        'covariance_original_rank':prepared['covariance_original_rank'],
+        'covariance_used_condition':prepared['covariance_used_condition'],
+        'selection_method_used':selection,'selected_index':selected,
+        'selected_alpha':float(alphas[selected]),
+        'discrepancy_alpha_candidate':float(alphas[discrepancy]),
+        'selected_chi2':float(chi2[selected]),
+        'chi2_per_data_point':float(chi2[selected]/len(prepared['tau'])),
+        'minimum_chi2_per_data_point_in_scan':min_chi_per_data,
+        'spectral_normalization':float(np.dot(dos,weights)),
+        'spectral_first_moment':float(np.dot(omega*dos,weights)),
+        'spectral_second_moment':float(np.dot(omega*omega*dos,weights)),
+        'edge_mass':edge_mass,'selected_solver':solver[selected],
+        'normalization_convention':'per site, per spin; integral N(omega) d omega=1',
+        'notes':notes,
+        'limitation':'alpha-neighbor spread is regularization sensitivity, not a statistical confidence interval',
+    }
+    if np.isclose(prepared['tau_all'][0],0) and np.isclose(prepared['tau_all'][-1],prepared['beta']):
+        endpoint_weight=float(prepared['G_all'][0]+prepared['G_all'][-1])
+        report['input_endpoint_spectral_weight']=endpoint_weight
+        endpoint_error=float(np.sqrt(max(0,prepared['covariance_all'][0,0]
+                                         +prepared['covariance_all'][-1,-1]
+                                         +2*prepared['covariance_all'][0,-1])))
+        report['input_endpoint_sum_error']=endpoint_error
+        if abs(endpoint_weight-1)>max(.01,5*endpoint_error):
+            notes.append('G(0)+G(beta)与每自旋归一化1不相容；请检查输入类型、符号和归一化。'
+                         '程序未重标定输入数据。')
+    error_original=np.sqrt(np.maximum(0,np.diag(prepared['covariance_all'])))
+    error_used=error_original.copy()
+    error_used[prepared['selected']]=np.sqrt(np.diag(prepared['covariance']))
+    return {'omega':omega,'weights':weights,'N':dos,'default':default,
+            'alphas':alphas,'spectra':spectra,'chi2':chi2,
+            'entropy':np.asarray(entropy),'curvature':curvature,
+            'solver':solver,'selected_index':selected,
+            'tau':prepared['tau_all'],'G':prepared['G_all'],
+            'error':error_used,'error_original':error_original,
+            'G_reconstructed':fitted,'selected_tau_mask':prepared['selected'],
+            'covariance_used':prepared['covariance'],'whitened_residual':whitened,
+            'report':report}
+
+
+def make_demo(seed=12):
+    """已知双峰谱的合成测试；不是Hubbard模型数值结果。"""
+    beta=8.
+    tau=np.linspace(0,beta,81)
+    omega=np.linspace(-10,10,1601)
+    weights=quadrature_weights(omega)
+    density=(.5*np.exp(-.5*((omega-2.)/.6)**2)
+             +.5*np.exp(-.5*((omega+2.)/.6)**2))/(.6*np.sqrt(2*np.pi))
+    density/=np.dot(density,weights)
+    exact=fermion_kernel(tau,omega,beta)@(density*weights)
+    # 误差直接定义在均值层面，相关噪声的协方差已知。
+    error=2e-4
+    ar=.5**np.abs(np.arange(len(tau)-2)[:,None]-np.arange(len(tau)-2)[None,:])
+    covariance=np.zeros((len(tau),len(tau)))
+    covariance[1:-1,1:-1]=error**2*ar
+    noisy=exact.copy()
+    noisy[1:-1]+=np.random.default_rng(seed).multivariate_normal(
+        np.zeros(len(tau)-2),covariance[1:-1,1:-1])
+    return {'tau':tau,'beta':beta,'G':noisy,'covariance':covariance,
+            'error':np.sqrt(np.diag(covariance)),
+            'truth_omega':omega,'truth_N':density,
+            'metadata':{'source':'synthetic two-Gaussian validation, NOT DQMC',
+                        'seed':seed,'noise_sigma_of_mean':error,'noise_AR1':.5}}
+
+
+def _style(ax,xlabel,ylabel):
+    ax.set_xlabel(xlabel);ax.set_ylabel(ylabel)
+    ax.tick_params(which='both',direction='in',top=True,right=True)
+
+
+def save_result(result, output, show=False, truth=None):
+    """保存谱、回代、alpha扫描和诊断；不改写任何输入文件。"""
+    out=Path(output).expanduser().resolve()
+    out.mkdir(parents=True,exist_ok=True)
+    w=result['omega'];N=result['N'];j=result['selected_index']
+    np.savetxt(out/'dos_maxent.csv',np.c_[w,N,result['default']],delimiter=',',
+               header='omega,N_per_site_per_spin,default_model',comments='')
+    np.savetxt(out/'G_reconstruction.csv',
+               np.c_[result['tau'],result['G'],result['error_original'],
+                     result['error'],result['G_reconstructed'],result['selected_tau_mask'].astype(int)],
+               delimiter=',',header='tau,G_input,error_input,error_used,G_reconstructed,used_in_fit',comments='')
+    with (out/'alpha_scan.csv').open('w',newline='',encoding='utf-8-sig') as stream:
+        writer=csv.writer(stream)
+        writer.writerow(['alpha','chi2','entropy','curvature','converged','iterations','dual_gap','selected'])
+        for i,alpha in enumerate(result['alphas']):
+            audit=result['solver'][i]
+            writer.writerow([alpha,result['chi2'][i],result['entropy'][i],result['curvature'][i],
+                             audit['converged'],audit['iterations'],audit['dual_gap'],i==j])
+    np.savez_compressed(out/'maxent_result.npz',omega=w,N=N,weights=result['weights'],
+                        default=result['default'],alphas=result['alphas'],
+                        spectra=result['spectra'],chi2=result['chi2'],
+                        entropy=result['entropy'],curvature=result['curvature'],
+                        selected_index=j,tau=result['tau'],G_input=result['G'],
+                        G_reconstructed=result['G_reconstructed'],
+                        covariance_used=result['covariance_used'],
+                        whitened_residual=result['whitened_residual'])
+    (out/'diagnostics.json').write_text(json.dumps(result['report'],ensure_ascii=False,indent=2),encoding='utf-8')
+    alpha=result['report']['selected_alpha']
+    fig,axes=plt.subplots(2,2,figsize=(10.5,8.),constrained_layout=True)
+    ax=axes[0,0]
+    ax.plot(w,N,color='#d62728',lw=1.7,label=rf'MaxEnt $\alpha={alpha:.3g}$')
+    # 正则化敏感性曲线不是置信区间；全部来自同一份输入。
+    chosen=[]
+    valid=np.array([x['converged'] for x in result['solver']])
+    for factor,color in [(10,'#1f77b4'),(.1,'#2ca02c')]:
+        candidates=np.flatnonzero(valid)
+        k=int(candidates[np.argmin(abs(np.log(result['alphas'][candidates]/(alpha*factor))))])
+        if k!=j and k not in chosen:
+            ax.plot(w,result['spectra'][k],ls='--',lw=.9,color=color,
+                    label=rf'$\alpha={result["alphas"][k]:.3g}$')
+            chosen.append(k)
+    if truth is not None:
+        ax.plot(truth[0],truth[1],color='black',lw=1.1,ls=':',label='known synthetic spectrum')
+    _style(ax,r'$\omega$',r'$N(\omega)$');ax.legend(frameon=False,fontsize=8)
+    ax=axes[0,1]
+    x=result['tau']/result['report']['beta']
+    ax.errorbar(x,result['G'],yerr=result['error'],fmt='o',ms=2.5,capsize=1,
+                color='black',label=r'input $G_{\rm loc}$')
+    ax.plot(x,result['G_reconstructed'],color='#d62728',lw=1.3,label='back continuation')
+    _style(ax,r'$\tau/\beta$',r'$G_{\rm loc}(\tau)$');ax.legend(frameon=False,fontsize=8)
+    ax=axes[1,0]
+    ax.loglog(result['alphas'],result['chi2'],'o-',ms=2.5,lw=.8,label=r'$\chi^2(\alpha)$')
+    ax.axvline(alpha,color='#d62728',ls='--',label='selected alpha')
+    ax.axhline(result['report']['n_data_used'],color='.4',ls=':',label='data-point count')
+    _style(ax,r'$\alpha$',r'$\chi^2$');ax.legend(frameon=False,fontsize=8)
+    ax=axes[1,1]
+    residual=result['whitened_residual']
+    ax.plot(np.arange(len(residual)),residual,'o-',ms=3,lw=.7,label='whitened residual')
+    ax.axhline(0,color='black',lw=.7)
+    ax.axhline(1,color='.6',ls='--',lw=.7);ax.axhline(-1,color='.6',ls='--',lw=.7)
+    _style(ax,'covariance mode index','residual / whitened error')
+    ax.legend(frameon=False,fontsize=8)
+    fig.savefig(out/'maxent_diagnostics.png',dpi=200,bbox_inches='tight')
+    fig.savefig(out/'maxent_diagnostics.pdf',bbox_inches='tight')
+    if show: plt.show()
+    plt.close(fig)
+    fig,ax=plt.subplots(figsize=(6.,4.4),constrained_layout=True)
+    ax.plot(w,N,color='#d62728',lw=1.6,label='MaxEnt')
+    if truth is not None:
+        ax.plot(truth[0],truth[1],'k:',lw=1.1,label='known synthetic spectrum')
+    _style(ax,r'$\omega$',r'$N(\omega)$');ax.legend(frameon=False)
+    fig.savefig(out/'dos_maxent.png',dpi=220,bbox_inches='tight')
+    fig.savefig(out/'dos_maxent.pdf',bbox_inches='tight')
+    if show: plt.show()
+    plt.close(fig)
+    print(f'选中alpha={alpha:.6g}，规则={result["report"]["selection_method_used"]}')
+    print(f'integral N d omega={result["report"]["spectral_normalization"]:.12f}，'
+          f'chi2/数据点={result["report"]["chi2_per_data_point"]:.5g}')
+    for note in result['report']['notes']: print('诊断：'+note)
+    print('结果目录：',out)
+    result['output_directory']=str(out)
+    return out
+
+
+def run_maxent(input_path=None, config=None, output='maxent_output',
+               beta=None, demo=False, show=False, progress=True):
+    """便于Notebook直接调用的入口。demo必须显式指定。"""
+    data=make_demo() if demo else load_input(input_path,beta=beta)
+    if demo:
+        print('当前是已知谱的合成验证，不是你的Hubbard结果。')
+    config=MaxEntConfig() if config is None else config
+    print('本次MaxEnt参数：',json.dumps(asdict(config),ensure_ascii=False))
+    result=invert_dos(data,config,progress)
+    truth=(data['truth_omega'],data['truth_N']) if demo else None
+    save_result(result,output,show,truth)
+    return result
+
+
+def plot_dos_comparison(results, output='dos_comparison', show=False):
+    """多个真实DQMC结果：同U一行，不同温度多条曲线，共用omega轴。"""
+    groups={}
+    for r in results:
+        p=r['report']['input_metadata'].get('params',{})
+        if 'U' not in p:
+            raise ValueError('分面比较需要输入元数据中的U；不推测合成数据属于哪个Hubbard模型')
+        groups.setdefault(float(p['U']),[]).append(r)
+    fig,axes=plt.subplots(len(groups),1,figsize=(6.,2.25*len(groups)),
+                          sharex=True,squeeze=False,constrained_layout=True)
+    for ax,(U,group) in zip(axes[:,0],sorted(groups.items())):
+        for j,r in enumerate(sorted(group,key=lambda x:x['report']['beta'])):
+            T=1/r['report']['beta']
+            ax.plot(r['omega'],r['N'],ls=['-','--',':','-.'][j%4],lw=1.2,
+                    label=rf'$T={T:.4g}$')
+        ax.text(.03,.9,rf'$U={U:g}$',transform=ax.transAxes,va='top')
+        _style(ax,'',r'$N(\omega)$');ax.legend(frameon=False,fontsize=8,loc='upper right')
+    axes[-1,0].set_xlabel(r'$\omega$')
+    out=Path(output).expanduser().resolve()
+    out.parent.mkdir(parents=True,exist_ok=True)
+    fig.savefig(out.with_suffix('.png'),dpi=220,bbox_inches='tight')
+    fig.savefig(out.with_suffix('.pdf'),bbox_inches='tight')
+    if show: plt.show()
+    plt.close(fig)
+    return out.with_suffix('.pdf')
+
+
+def main():
+    parser=argparse.ArgumentParser(description='Maximum-entropy continuation of positive local fermionic G(tau)')
+    parser.add_argument('--input',type=Path)
+    parser.add_argument('--demo',action='store_true')
+    parser.add_argument('--beta',type=float,help='CSV输入时需显式提供')
+    parser.add_argument('--output',type=Path,default=Path('maxent_output'))
+    parser.add_argument('--omega-min',type=float,default=-10.)
+    parser.add_argument('--omega-max',type=float,default=10.)
+    parser.add_argument('--n-omega',type=int,default=401)
+    parser.add_argument('--alpha',type=float,help='手动指定alpha，否则用chi2拐点候选')
+    parser.add_argument('--alpha-min',type=float,default=1e-2)
+    parser.add_argument('--alpha-max',type=float,default=1e8)
+    parser.add_argument('--covariance-mode',choices=['full','shrinkage','diagonal'],default='shrinkage')
+    parser.add_argument('--shrinkage',type=float,default=.10)
+    parser.add_argument('--error-floor',type=float,default=0.)
+    parser.add_argument('--convention',choices=['positive','negative'],default='positive')
+    parser.add_argument('--show',action='store_true')
+    args=parser.parse_args()
+    if args.demo == (args.input is not None):
+        parser.error('请选择 --demo 或 --input 中的一种')
+    config=MaxEntConfig(omega_min=args.omega_min,omega_max=args.omega_max,n_omega=args.n_omega,
+                        alpha_rule='manual' if args.alpha is not None else 'chi2_kink',
+                        manual_alpha=args.alpha,alpha_min=args.alpha_min,alpha_max=args.alpha_max,
+                        covariance_mode=args.covariance_mode,covariance_shrinkage=args.shrinkage,
+                        error_floor=args.error_floor,convention=args.convention)
+    run_maxent(args.input,config,args.output,args.beta,args.demo,args.show)
+
+
