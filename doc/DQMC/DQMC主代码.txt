@@ -1,0 +1,398 @@
+# %% 第一块：辅助场演化与 Green 函数记录
+# 本块只记录 Green 函数，不计算双占据、能量、自旋关联等物理量。
+# 使用范围仍是偶数边长、近邻跃迁、半填充的排斥 Hubbard 模型。
+#DQMC finite 代码运算
+from __future__ import annotations                     #引入了比较新的参数“类型注解方式”，只是说明注解啥，并不进行实际运算
+import argparse                                        #引入了python自带的参数处理系统（可以用params创建参数）
+import json                                            #引入了json把字典保存到文件中
+from dataclasses import asdict, dataclass              #引入了创建“保存参数的数据类”
+from pathlib import Path                               #引入了path用于处理文件路径
+import matplotlib.pyplot as plt                         #引入画图库
+import numpy as np                                      #引入指数运算库
+from scipy.linalg import expm, solve                    #引入指数运算库和线性方程库
+from tqdm import tqdm
+from datetime import datetime
+import time
+
+@dataclass                                           #创建参数储存盒子                           
+class Params:                                        #对于Hubbard Model的各个参数
+    L: int = 4                                        
+    U: float = 4.0
+    beta: float = 8.0
+    dt: float = 0.1
+    t: float = 1.0
+    mu_shifted: float = 0.0
+    warmup: int = 1000                             #先进入1000次扫描，不采入数据
+    sweeps: int = 5000                             #进入5000次扫描，采入数据
+    measure_every: int = 2                         #每两次采样测量一次
+    rebuild_every: int = 10                        #每十次采样重新计算一次Green函数
+    bins: int = 20                                 #把测量结果分成 20 批，用来估计统计误差
+    seed: int = 20260907                           #随机数种子；使用相同参数和种子，便于复现同一次运行
+
+    @property
+    def N(self) -> int:                            #预计返回的类型标注def定义
+        return self.L * self.L                     #返回晶格的大小
+
+    @property
+    def M(self) -> int:                                     #预计返回的M是整数
+        m = round(self.beta / self.dt)                      #round 四舍五入取整函数
+        if not np.isclose(m * self.dt, self.beta):          #np.isclose 函数代表比较这两个数是否足够接近
+            raise ValueError("beta/dt must be an integer")  #raise代表主动抛出错误，终止计算机运行
+        return m                                            #返回m的值变为M（m是其中的小写变量）
+
+
+def hopping_matrix(p: Params) -> np.ndarray:       #创建矩阵，返回一类数组，定义函数接受一类参数p
+    K = np.zeros((p.N, p.N), dtype=float)          #创建全是零的矩阵，其中数据类型为浮点数
+    for y in range(p.L):                           #标定y坐标
+        for x in range(p.L):                       #标定x坐标
+            i = x + p.L * y                        #引入i，把（x,y）排成一列
+            neighbours = {                         #寻找邻居格点
+                ((x + 1) % p.L) + p.L * y,         #寻找编号为右的格点
+                ((x - 1) % p.L) + p.L * y,         #寻找编号为左的格点
+                x + p.L * ((y + 1) % p.L),         #寻找编号为上的格点
+                x + p.L * ((y - 1) % p.L),         #寻找编号为下的格点
+            }
+            for j in neighbours:
+                K[i, j] = -p.t                     #给出邻近跃迁的跳跃强度t
+    K[np.diag_indices(p.N)] = -p.mu_shifted        #在对角格点引入化学式
+    return K
+
+
+def udv_product(mats: list[np.ndarray], block_size: int = 5) -> tuple[np.ndarray, np.ndarray, np.ndarray]:   
+    #svd分解，对于一系列矩阵相乘，每5个一组，返回矩阵
+    n = mats[0].shape[0]                               #取第一个矩阵的行和列的行/列数
+    U = np.eye(n)                                      #创建单位矩阵np.eye(n)创建n*n的单位矩阵
+    d = np.ones(n)                                     #创建单位矩阵np.one(n)创建n*1的单位数组
+    V = np.eye(n)                                      #创建单位矩阵np.eye(n)创建n*n的单位矩阵
+    for start in range(0, len(mats), block_size):      #对于最开始的矩阵乘积进行分组（range（起点，终点，步长））
+        block = np.eye(n)                              #新创建一个n*n的单位矩阵
+        for A in mats[start:start + block_size]:       #依次取出每一组矩阵中的每一个矩阵
+            block = A @ block                          #矩阵依次相乘A2*A1*A0****（从左边乘过去的）
+        C = (block @ U) * d[None, :]                     #把累计的矩阵block*U*dig(d)合并成为C，d[None,:]实现右侧乘diag(d)的处理（就是对一行数依次相乘）
+        U, d, W = np.linalg.svd(C, full_matrices=False)  #linalg.svd()代表奇异值分解函数，把相乘矩阵进行svd分解，
+        d = np.maximum(d, np.finfo(float).tiny)          #将每个奇异值与浮点数的极小正数比较，取较大者
+        V = W @ V                                        #返回V等于W*V作为奇异值分解之后的矩阵
+    return U, d, V                                       #返回矩阵U,d，V
+
+
+def stable_green(cyclic_mats: list[np.ndarray]) -> np.ndarray:      #定义稳定的Green函数，预计返回一个矩阵
+    U, d, V = udv_product(cyclic_mats)                              #对一系列相乘的矩阵进行SVD分解，分解出奇异值和uv
+    Uinv = U.T                                                      #定义U的转置
+    d_big = np.maximum(d, 1.0)                                      #得到奇异值大于1的部分
+    d_small = np.minimum(d, 1.0)                                    #得到奇异值小于1的部分
+    lhs = Uinv / d_big[:, None] + d_small[:, None] * V              #\(\left(D_{\rm big}^{-1}U^{\mathsf T}\(\left(D_{\rm big}^{-1}U^{\mathsf T}
+    rhs = Uinv / d_big[:, None]                                     #求解Green函数（把Green函数化成线性方程）
+    return solve(lhs, rhs, assume_a="gen", check_finite=False)
+
+
+def segment_factors(mats: list[np.ndarray]) -> tuple[list[tuple], list[tuple]]:      
+    n, count = mats[0].shape[0], len(mats)                         #mat[0].shape[0]取矩阵的行数,len(mats)数矩阵的个数
+    ident = (np.eye(n), np.ones(n), np.eye(n))                     #把单位矩阵都svd分解
+    prefix = [ident]                                               #最开始prefix为三元数组（为第一项）
+    for b in mats:                                                 #在mats里面的矩阵从B0开始
+        u, d, v = prefix[-1]                                       #取prefix最后一项
+        un, dn, w = np.linalg.svd((b @ u) * d[None, :], full_matrices=False)  #对于矩阵进行SVD分解
+        prefix.append((un, np.maximum(dn, np.finfo(float).tiny), w @ v))      #返回新的u,d,v三个矩阵
+    suffix = [ident] * (count + 1)                                 #最开始suffix从最后一个矩阵倒着走
+    for m in range(count - 1, -1, -1):                             #依次倒着处理矩阵
+        u, d, v = suffix[m + 1]                                    #取已经保存好的前一项的乘积
+        un, dn, w = np.linalg.svd(d[:, None] * (v @ mats[m]), full_matrices=False)   #对矩阵进行svd分解
+        suffix[m] = (u @ un, np.maximum(dn, np.finfo(float).tiny), w)  #返回新的u,d,v矩阵
+    return prefix, suffix                                          
+
+
+def displaced_from_factors(pfactor: tuple, rfactor: tuple) -> tuple[np.ndarray, np.ndarray]:
+    up, dp, vp = pfactor                                           #保存前面的矩阵的SVD分解
+    ur, dr, vr = rfactor                                           #保存后面的矩阵的SDV分解
+    eye = np.eye(len(dp))                                          #生成一个单位矩阵（和奇异矩阵一样的对角矩阵）
+
+    def inverse_sum(u, d, v, other_u, other_d, other_v):           #定义内部嵌套函数
+        dinv = 1.0 / d                                             #计算奇异值的倒数
+        rows = np.maximum(dinv, 1.0)                               #把大矩阵直接提取出来
+        cols = np.maximum(other_d, 1.0)                            #
+        x = v @ other_u                                            #基底转化矩阵
+        y = other_v @ u                                            #基底转化矩阵
+        a = (dinv / rows)[:, None] * (y.T / cols[None, :])         #构造核心基底缩放矩阵
+        a += (x / rows[:, None]) * (other_d / cols)[None, :]
+        return other_v.T @ (solve(a, v / rows[:, None], assume_a="gen",    #求解线性方程求解Green 函数
+                                    check_finite=False) / cols[:, None])
+
+    return (inverse_sum(up, dp, vp, ur, dr, vr),
+            -inverse_sum(ur, dr, vr, up, dp, vp))                 #最终得到等时Green函数和非等时Green函数
+
+
+class HubbardDQMC:
+    def __init__(self, p: Params):                                                #self是指当前模拟的对象，每次写self都是把它保存在对象里
+        if p.L < 4 or p.L % 2 or p.U < 0 or p.mu_shifted != 0.0:                  #安全性检查
+            raise ValueError("This sign-free implementation requires even L >= 4, U >= 0, mu_shifted = 0")
+        if p.dt <= 0 or p.beta <= 0 or p.rebuild_every < 1 or p.measure_every < 1:
+            raise ValueError("beta, dt, rebuild_every and measure_every must be positive")
+        self.p = p                                                                 #保存整套整数
+        self.rng = np.random.default_rng(p.seed)                                   #创建随机数生成器
+        self.s = self.rng.choice(np.array([-1, 1], dtype=np.int8), size=(p.M, p.N))#从-1和+1中随机生成一类构型
+        self.lam = float(np.arccosh(np.exp(0.5 * p.dt * p.U)))                     #计算HS变换的参数
+        self.kin = expm(-p.dt * hopping_matrix(p))                                 #计算动能的exp指数项
+        self.kin_inv = expm(p.dt * hopping_matrix(p))                              #计算动能的exp指数项的逆
+        self.phase = np.fromiter(                                                  #计算准备Q的反铁磁项坐标
+            ((-1.0) ** ((i % p.L) + (i // p.L)) for i in range(p.N)),
+            dtype=float,
+            count=p.N,                                                             #告诉Numpy预计会有多少个数
+        )
+        self.accepted = 0
+        self.proposed = 0
+
+
+    def B(self, spin: int, l: int) -> np.ndarray:                                  #定义转移矩阵B，其中预计返回一个矩阵
+        return np.exp(spin * self.lam * self.s[l])[:, None] * self.kin             #计算第l个格点的转移矩阵（注意每个格点都会N个ising场耦合）
+
+
+    def B_inv(self, spin: int, l: int) -> np.ndarray:                              #定义转移矩阵的逆B（-1）
+        return self.kin_inv * np.exp(-spin * self.lam * self.s[l])[None, :]        #计算转移矩阵的逆
+
+
+    def green_at(self, spin: int, l: int) -> np.ndarray:                           #定义格林函数，预计返回一个矩阵
+        order = list(range(l + 1, self.p.M)) + list(range(0, l + 1))               #定义顺序
+        return stable_green([self.B(spin, k) for k in order])                      #返回格林函数的定义，返回一系列B矩阵的乘积
+
+
+    @staticmethod                                                                     
+    def rank1_update(G: np.ndarray, i: int, delta: float, ratio: float) -> np.ndarray:  #传入四个参数：Green函数，翻转格点编号，改变量和权重比
+        row = -G[i].copy()                                                         #构建一个行向量为1-g
+        row[i] += 1.0                                                              #构建一个行向量为1-g
+        return G - (delta / ratio) * np.outer(G[:, i], row)                        #更新之后的G的公式
+
+
+    def sweep(self) -> None:                                                       #表示这个方法不返回结果，直接修改
+        Gup = self.green_at(+1, 0)                                                 #表示自旋向上的格林函数，在时刻为0
+        Gdn = self.green_at(-1, 0)                                                 #表示自旋向下的格林函数，在时刻为0
+        for l in range(self.p.M):                                                  #计算所有的时空点
+            if l and l % self.p.rebuild_every == 0:                                #每经过一段l，我们就重新配置迭代Green函数
+                Gup = self.green_at(+1, l)
+                Gdn = self.green_at(-1, l)
+
+            for i in self.rng.permutation(self.p.N):                               #在一个时间点中随机寻找N个格点游历，但都要取到permutation
+                old = int(self.s[l, i])                                            #取出当前的辅助场值
+                dup = np.expm1(-2.0 * self.lam * old)                              #计算从上到下的变化值
+                ddn = np.expm1(+2.0 * self.lam * old)                              #计算从下到上的变化值
+                rup = 1.0 + (1.0 - Gup[i, i]) * dup                                #计算上权重
+                rdn = 1.0 + (1.0 - Gdn[i, i]) * ddn                                #计算下权重
+                ratio = float(rup * rdn)                                           #计算总权重
+                self.proposed += 1                                                 #记下一次翻转提议，无论翻不翻转都加1
+                if ratio > 0.0 and self.rng.random() < min(1.0, ratio):            #决定接受还是拒绝（条件）
+                    Gup = self.rank1_update(Gup, i, dup, rup)                      #如果接受更新Green函数
+                    Gdn = self.rank1_update(Gdn, i, ddn, rdn)                      #如果接受更新Green函数
+                    self.s[l, i] = -old                                            #满足翻转条件便接受
+                    self.accepted += 1                                             #给出接受的次数                                        
+ 
+            if l + 1 < self.p.M:                                                   #如果后面还有下一个时间点
+                Bup = self.B(+1, l + 1)                                            #计算下一个时间点的转移矩阵
+                Bdn = self.B(-1, l + 1)                                            #计算下一个时间点的转移矩阵
+                Gup = Bup @ Gup @ self.B_inv(+1, l + 1)                            #利用相似变换计算下一个时间点的Green函数
+                Gdn = Bdn @ Gdn @ self.B_inv(-1, l + 1)                            #利用相似变换计算下一个时间点的Green函数
+
+
+    def record_displaced_green(self, origin, g0u=None, g0d=None):
+        """只记录非等时 Green 函数，Wick 收缩和磁化率积分放在第二块。
+        F_ij(tau)=<c_i(tau)c_j^dagger(0)>_s。
+        H_ij(tau)=-<c_j^dagger(tau)c_i(0)>_s。
+        Gdiag 保存每个 tau 的等时 G_ii，供密度乘积项使用。
+        所有定义均沿用原代码；不预先强制 tau 与 beta-tau 对称。
+        """
+        p = self.p                                                               #保留参数
+        if g0u is None:
+            g0u = self.green_at(+1, origin)
+        if g0d is None:
+            g0d = self.green_at(-1, origin)
+        indices = [(origin + m) % p.M for m in range(1, p.M + 1)]               #一圈的参数，生成从起始点转一圈的参数
+        bu = [self.B(+1, j) for j in indices]                                   #这条路径上的正向传播矩阵
+        bd = [self.B(-1, j) for j in indices]                                   #这条路径上逆向传播的矩阵
+        pu, ru = segment_factors(bu)                                            #重排因子
+        pd, rd = segment_factors(bd)                                            #重拍因子
+        forward = np.empty((2, p.M + 1, p.N, p.N))                              #产生编号矩阵[自旋, 相对时间编号, 格点i, 格点j]
+        backward = np.empty_like(forward)                                       #产生编号矩阵[自旋, 相对时间编号, 格点i, 格点j]
+        diag = np.empty((2, p.M + 1, p.N))
+        eye = np.eye(p.N)
+        forward[:, 0] = np.stack([g0u, g0d])                                    #得到正向函数，stack函数将两个N*N矩阵叠成（2，N,N）的数组
+        backward[:, 0] = np.stack([g0u - eye, g0d - eye])                       #反向函数为delta函数减正向函数
+        diag[:, 0] = np.stack([np.diag(g0u), np.diag(g0d)])                     #对角矩阵，可以用于构造密度乘积项
+        gu, gd = g0u.copy(), g0d.copy()
+        for m, l in enumerate(indices, start=1):                                #逐步传播等时函数
+            gu = bu[m - 1] @ gu @ self.B_inv(+1, l)                             #向前卷下一格Green函数
+            gd = bd[m - 1] @ gd @ self.B_inv(-1, l)                             #向前计算下一格Green函数
+            if m % p.rebuild_every == 0 or m == p.M:                            #定期重新计算Green函数
+                gu = self.green_at(+1, l)
+                gd = self.green_at(-1, l)
+            fu, hu = displaced_from_factors(pu[m], ru[m])                       #计算正向Green函数
+            fd, hd = displaced_from_factors(pd[m], rd[m])                       #计算正向Green函数
+            forward[:, m] = np.stack([fu, fd])                                  #保存当前时间点的Green函数
+            backward[:, m] = np.stack([hu, hd])                                 #保存当前时间点的Green函数
+            diag[:, m] = np.stack([np.diag(gu), np.diag(gd)])                   #保存当前时间点的Green函数
+        return forward, backward, diag
+
+    def run(self, output_root='dqmc_records', dynamic_every=20,
+            show_progress=True):
+        """第一块的入口：采样并写出 Green 函数记录，返回记录文件夹。
+        dynamic_every=20 表示每 20 次等时记录再保存一次整条非等时记录。
+        dynamic_every=0 只保存等时量，第二块仍可算均匀磁化率。
+        用磁盘映射逐条写入，避免把所有非等时矩阵堆在内存。
+        """
+        p = self.p                                                             #检查参数，计算保存需要多少条记录
+        if p.warmup < 0 or p.sweeps < 1 or p.bins < 2:
+            raise ValueError('warmup >= 0, sweeps >= 1, bins >= 2')
+        if dynamic_every < 0:
+            raise ValueError('dynamic_every 必须 >= 0')
+        count = p.sweeps // p.measure_every                                   #计算得到等时记录条数
+        if count < 2:
+            raise ValueError('至少需要两次等时记录，请增加 sweeps')
+        dynamic_count = ((count - 1) // dynamic_every + 1
+                         if dynamic_every else 0)                            #计算得到非等时条数
+        
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')                  #创建本次模拟的文件夹
+        tag = f'L{p.L}_U{p.U:g}_beta{p.beta:g}_{stamp}'.replace('.', 'p')
+        folder = Path(output_root).expanduser().resolve() / tag
+        folder.mkdir(parents=True, exist_ok=False)
+        
+        equal = np.lib.format.open_memmap(                                   #准备保存等式Green函数，equal[第几条记录, 自旋, 格点i, 格点j]
+            folder / 'green_equal.npy', mode='w+', dtype='float64',
+            shape=(count, 2, p.N, p.N))
+        origins = np.empty(count, dtype=np.int64)
+        recorded_sweeps = np.empty(count, dtype=np.int64)
+        if dynamic_count:                                                    #准备非等时记录的磁盘数组
+            forward = np.lib.format.open_memmap(
+                folder / 'green_forward.npy', mode='w+', dtype='float64',
+                shape=(dynamic_count, 2, p.M + 1, p.N, p.N))
+            backward = np.lib.format.open_memmap(
+                folder / 'green_backward.npy', mode='w+', dtype='float64',
+                shape=forward.shape)
+            diag = np.lib.format.open_memmap(
+                folder / 'green_diag_tau.npy', mode='w+', dtype='float64',
+                shape=(dynamic_count, 2, p.M + 1, p.N))
+        else:
+            forward = backward = diag = None
+        dynamic_indices = np.empty(dynamic_count, dtype=np.int64)
+        estimated_bytes = equal.nbytes + sum(
+            a.nbytes for a in (forward, backward, diag) if a is not None)
+        metadata = {
+            'format_version': 1,
+            'status': 'running',
+            'params': asdict(p),
+            'dynamic_every': dynamic_every,
+            'equal_records_expected': count,
+            'dynamic_records_expected': dynamic_count,
+            'estimated_green_bytes': int(estimated_bytes),
+            'green_definition': 'G_ij=<c_i c_j^dagger>_s; spin axis: up,down',
+            'forward_definition': 'F_ij(tau)=<c_i(tau)c_j^dagger(0)>_s',
+            'backward_definition': 'H_ij(tau)=-<c_j^dagger(tau)c_i(0)>_s',
+            'algorithm': 'original uploaded sampling and SVD stabilization',
+            'ensemble': 'grand canonical, particle-hole symmetric half filling',
+        }
+        write_record_metadata(folder, metadata)
+        np.save(folder / 'kinetic_matrix.npy', hopping_matrix(p))
+        np.save(folder / 'tau.npy', np.arange(p.M + 1) * p.dt)
+        print(f'记录目录：{folder}')
+        print(f'等时 {count} 条；非等时 {dynamic_count} 条；'
+              f'Green 文件约 {estimated_bytes / 1024**2:.1f} MiB')
+        
+        start = time.perf_counter()                              #计时，并初始化写入位置
+        eq_index = dyn_index = 0
+        try:                                                     #先进行热化，只更新但是不记录格林函数
+            total = p.warmup + p.sweeps
+            with tqdm(total=total, desc='DQMC warmup', unit='sweep',
+                      disable=not show_progress, dynamic_ncols=True) as bar:
+                for _ in range(p.warmup):
+                    self.sweep()
+                    bar.update(1)
+                warmup_acceptance = self.accepted / max(1, self.proposed)
+                self.accepted = self.proposed = 0
+                bar.set_description('DQMC recording Green')
+                for sweep in range(p.sweeps):                     #正式开始采样，并判断是否记录
+                    self.sweep()
+                    if (sweep + 1) % p.measure_every == 0:
+                        origin = int(self.rng.integers(p.M))     #选择原点，记录两个自旋的等时格林函数
+                        gu = self.green_at(+1, origin)
+                        gd = self.green_at(-1, origin)
+                        equal[eq_index] = np.stack([gu, gd])
+                        origins[eq_index] = origin
+                        recorded_sweeps[eq_index] = sweep + 1
+                        if dynamic_every and eq_index % dynamic_every == 0:  #判断是否需要记录非等时Green函数
+                            f, h, gt_diag = self.record_displaced_green(origin, gu, gd)
+                            forward[dyn_index] = f
+                            backward[dyn_index] = h
+                            diag[dyn_index] = gt_diag
+                            dynamic_indices[dyn_index] = eq_index
+                            dyn_index += 1
+                        eq_index += 1
+                    bar.update(1)
+                    if (sweep + 1) % max(1, p.sweeps // 50) == 0:
+                        bar.set_postfix(records=eq_index,
+                                        accept=f'{self.accepted / max(1,self.proposed):.3f}')
+        except BaseException:
+            metadata.update(status='interrupted', equal_records_written=eq_index,
+                            dynamic_records_written=dyn_index)
+            write_record_metadata(folder, metadata)
+            raise
+        finally:
+            for array in (equal, forward, backward, diag):
+                if array is not None:
+                    array.flush()
+        np.save(folder / 'origins.npy', origins)
+        np.save(folder / 'recorded_sweeps.npy', recorded_sweeps)
+        np.save(folder / 'dynamic_indices.npy', dynamic_indices)
+        np.savez_compressed(folder / 'final_auxiliary_field.npz', s=self.s)
+        metadata.update(
+            status='complete', equal_records_written=eq_index,
+            dynamic_records_written=dyn_index,
+            warmup_acceptance=warmup_acceptance,
+            sampling_acceptance=self.accepted / max(1, self.proposed),
+            elapsed_seconds=time.perf_counter() - start)
+        write_record_metadata(folder, metadata)
+        return folder
+
+
+def write_record_metadata(folder, metadata):
+    temporary = Path(folder) / 'metadata.tmp.json'
+    temporary.write_text(json.dumps(metadata, ensure_ascii=False, indent=2),
+                         encoding='utf-8')
+    temporary.replace(Path(folder) / 'metadata.json')
+
+
+def record_cases(cases, output_root='dqmc_records', dynamic_every=20,
+                 show_progress=True):
+    """一个参数点对应一个文件夹；第二块可反复读取，不必重复采样。"""
+    folders = []
+    for p in cases:
+        folders.append(HubbardDQMC(p).run(
+            output_root=output_root, dynamic_every=dynamic_every,
+            show_progress=show_progress))
+    manifest = Path(output_root).expanduser().resolve() / 'latest_records.json'
+    manifest.write_text(json.dumps([str(f) for f in folders], indent=2),
+                        encoding='utf-8')
+    return folders
+
+
+
+# ---------- 第一块末尾：在这里改演化参数 ----------
+from dataclasses import replace
+
+SCAN_MODE = "U"                 # "single"、"U" 或 "T"
+BASE = Params(L=4, U=4.0, beta=4.0, dt=0.1,
+              warmup=1000, sweeps=5000, measure_every=2,
+              rebuild_every=10, bins=20, seed=20260907)
+U_VALUES = [0, 1,2, 4, 6, 8,10]
+BETA_VALUES = [0.5, 1, 2, 4, 6, 8]
+RECORDS_ROOT = Path("dqmc_records")    # 可改为 D 盘目录
+DYNAMIC_EVERY = 1                   # 0 表示不记录非等时 Green 函数
+
+if SCAN_MODE == "single":
+    CASES = [BASE]
+elif SCAN_MODE == "U":
+    CASES = [replace(BASE, U=u, seed=BASE.seed+j)
+             for j, u in enumerate(U_VALUES)]
+elif SCAN_MODE == "T":
+    CASES = [replace(BASE, beta=b, seed=BASE.seed+j)
+             for j, b in enumerate(BETA_VALUES)]
+else:
+    raise ValueError('SCAN_MODE 必须是 single、U 或 T')
+
+RECORD_FOLDERS = record_cases(CASES, RECORDS_ROOT, DYNAMIC_EVERY)
+print('第一块完成。现在运行第二块测量；重画图时不用再运行第一块。')
