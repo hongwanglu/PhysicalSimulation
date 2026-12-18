@@ -676,3 +676,120 @@ def solve_rpm_sweep(
 ) -> list[RotorSolution]:
     """Convenience wrapper that returns one solution per RPM."""
     return [solve_bemt(float(rpm), geometry, airfoil, **kwargs) for rpm in rpms]
+
+
+# ---------------------------------------------------------------------------
+# 平台展示用：内置 APC 10x7E 几何 + 数据生成接口
+# ---------------------------------------------------------------------------
+
+# UIUC APC 10x7E 几何（r/R, c/R, beta_deg），避免平台示例依赖外部 CSV。
+GEOMETRY_R_R = np.array(
+    [
+        0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55,
+        0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95, 1.00,
+    ],
+    dtype=float,
+)
+GEOMETRY_CHORD_R = np.array(
+    [
+        0.138, 0.154, 0.175, 0.190, 0.198, 0.202, 0.200, 0.195, 0.186,
+        0.174, 0.161, 0.145, 0.129, 0.112, 0.096, 0.081, 0.061, 0.040,
+    ],
+    dtype=float,
+)
+GEOMETRY_BETA_DEG = np.array(
+    [
+        37.86, 45.82, 44.19, 38.35, 33.64, 29.90, 27.02, 24.67, 22.62,
+        20.88, 19.36, 17.98, 16.74, 15.79, 14.64, 13.86, 12.72, 11.53,
+    ],
+    dtype=float,
+)
+
+
+def default_geometry() -> BladeGeometry:
+    """Return the built-in APC 10x7E two-blade geometry."""
+    return BladeGeometry(
+        r_R=GEOMETRY_R_R,
+        chord_R=GEOMETRY_CHORD_R,
+        beta_deg=GEOMETRY_BETA_DEG,
+        radius=0.127,
+        n_blades=2,
+    )
+
+
+def simulate_case(
+    rpm: float = 5011.0,
+    collective_offset_deg: float = 0.0,
+    n_elements: int = 24,
+    method: str = "newton",
+) -> dict:
+    """Simulate one hover case and return a plain dictionary for the UI."""
+    solution = solve_bemt(
+        rpm=float(rpm),
+        geometry=default_geometry(),
+        airfoil=AirfoilModel(),
+        n_elements=int(n_elements),
+        method=str(method),
+        collective_offset_deg=float(collective_offset_deg),
+    )
+    return {
+        "rpm": solution.rpm,
+        "collective_offset_deg": solution.collective_offset_deg,
+        "T_N": solution.T,
+        "P_W": solution.P,
+        "Q_Nm": solution.Q,
+        "CT": solution.CT,
+        "CP": solution.CP,
+        "FM": solution.FM,
+        "P_induced_W": solution.P_induced,
+        "P_profile_W": solution.P_profile,
+        "iterations": solution.stats.iterations,
+        "converged": solution.stats.converged,
+        "method": solution.method,
+        "n_elements": solution.n_elements,
+    }
+
+
+def generate_rpm_curve(
+    rpm_min: float = 1500.0,
+    rpm_max: float = 6500.0,
+    rpm_step: float = 250.0,
+    collective_offset_deg: float = 0.0,
+    n_elements: int = 24,
+    method: str = "newton",
+) -> dict:
+    """Generate a thrust/power RPM dataset for plotting."""
+    if rpm_step <= 0:
+        raise ValueError("rpm_step must be positive")
+    rpms = np.arange(float(rpm_min), float(rpm_max) + 0.5 * float(rpm_step), float(rpm_step))
+    rows = [
+        simulate_case(
+            rpm=float(rpm),
+            collective_offset_deg=collective_offset_deg,
+            n_elements=n_elements,
+            method=method,
+        )
+        for rpm in rpms
+    ]
+    return {
+        "rpm": np.array([row["rpm"] for row in rows], dtype=float),
+        "T_N": np.array([row["T_N"] for row in rows], dtype=float),
+        "P_W": np.array([row["P_W"] for row in rows], dtype=float),
+        "CT": np.array([row["CT"] for row in rows], dtype=float),
+        "CP": np.array([row["CP"] for row in rows], dtype=float),
+        "FM": np.array([row["FM"] for row in rows], dtype=float),
+    }
+
+
+if __name__ == "__main__":
+    data = generate_rpm_curve()
+    print("rpm,T_N,P_W,CT,CP,FM")
+    for i in range(len(data["rpm"])):
+        print(
+            f"{data['rpm'][i]:.0f},"
+            f"{data['T_N'][i]:.6f},"
+            f"{data['P_W'][i]:.6f},"
+            f"{data['CT'][i]:.6f},"
+            f"{data['CP'][i]:.6f},"
+            f"{data['FM'][i]:.6f}"
+        )

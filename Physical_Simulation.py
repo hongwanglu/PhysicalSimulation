@@ -19,7 +19,6 @@ from PySide6.QtGui import QFont, QTextCursor, QIcon
 import subprocess
 import re
 import sys
-from pathlib import Path
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -36,6 +35,7 @@ from Heat_Conduction_in_a_2D_Plate import heat_conduction_in_a_2D_plate_frame
 from hybrid_orbital_module import hybrid_orbital_frame  
 from hydrogen_orbital_module import hydrogen_orbital_frame
 from Transmission_Line import transmission_line_frame
+from bemt_frame import bemt_frame
 
 def clean_ansi_codes(text):
     ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
@@ -404,33 +404,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
         self.add_simulation_window(transmission_line_frame, "传输线问题模拟")
 
     def add_bemt_tab(self):
-        """启动 BEMT 求解器的 run_all.py。
-
-        BEMT 求解器作为独立子目录放在本文件同级的 BEMT求解器/ 中。
-        这里用子进程运行其 run_all.py，避免阻塞主界面；
-        run_all.py 完成后会打开 8 个 Matplotlib 图窗。
-        """
-        bemt_dir = Path(__file__).resolve().parent / "BEMT求解器"
-        run_all = bemt_dir / "run_all.py"
-        if not run_all.exists():
-            QtWidgets.QMessageBox.warning(
-                self,
-                "BEMT 求解器",
-                f"未找到 BEMT 求解器入口：\n{run_all}\n\n"
-                "请确认 BEMT求解器/ 目录与本文件位于同一目录。",
-            )
-            return
-        try:
-            subprocess.Popen(
-                [sys.executable, str(run_all)],
-                cwd=str(bemt_dir),
-            )
-        except Exception as exc:
-            QtWidgets.QMessageBox.critical(
-                self,
-                "BEMT 求解器",
-                f"启动 BEMT 求解器失败：\n{exc}",
-            )
+        self.add_simulation_window(bemt_frame, "旋翼悬停性能计算（BEMT）")
 
     def open_ai_chat(self):
         # 打开 AI 聊天窗口并启动后台进程
