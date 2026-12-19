@@ -494,7 +494,7 @@ class quantum_gate_frame(Wd.QWidget):
     def open_paper(self):
         """优先读取平台 doc 目录，独立运行时兼容同目录 PDF。"""
         root = Path(__file__).resolve().parent
-        filename = "高鹏-计算物理课程论文定稿.pdf"
+        filename = "基于三能级开放系统的量子门实现和抗噪声研究.pdf"
         for path in (root / "doc" / filename, root / filename):
             if path.is_file():
                 if not Q.QDesktopServices.openUrl(C.QUrl.fromLocalFile(str(path))):
