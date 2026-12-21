@@ -35,6 +35,7 @@ from Heat_Conduction_in_a_2D_Plate import heat_conduction_in_a_2D_plate_frame
 from hybrid_orbital_module import hybrid_orbital_frame  
 from hydrogen_orbital_module import hydrogen_orbital_frame
 from Transmission_Line import transmission_line_frame
+from bemt_frame import bemt_frame
 
 def clean_ansi_codes(text):
     ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
@@ -218,7 +219,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
 
         # 领域及选项配置
         self.simulation_options = {
-            "力学": ["三体运动", "抛体运动", "旋转运动"],
+            "力学": ["三体运动", "抛体运动", "旋转运动", "旋翼悬停性能计算（BEMT）"],
             "热学": ["二维板材导热展示（差分法）", "2", "3"],
             "光学": ["迈克尔逊干涉仪等倾干涉", "迈克尔逊干涉仪等厚干涉", "3"],
             "电动力学": ["传输线问题模拟", "选项 2", "选项 3"],
@@ -335,6 +336,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
             "三体运动": self.add_three_body_tab,
             "抛体运动": self.add_movement_in_air_tab,
             "旋转运动": self.add_spinning_top_tab,
+            "旋翼悬停性能计算（BEMT）": self.add_bemt_tab,
             "一维无限深势阱波函数态叠加": self.add_wavefunction_superposition_tab,
             "史瓦西黑洞下的引力透镜效应": self.add_schblack_hole_tab,
             "迈克尔逊干涉仪等倾干涉": self.add_michelson_equal_path_interference_tab,
@@ -400,6 +402,9 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
 
     def add_transmission_line_tab(self):
         self.add_simulation_window(transmission_line_frame, "传输线问题模拟")
+
+    def add_bemt_tab(self):
+        self.add_simulation_window(bemt_frame, "旋翼悬停性能计算（BEMT）")
 
     def open_ai_chat(self):
         # 打开 AI 聊天窗口并启动后台进程
