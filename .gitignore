@@ -8,6 +8,3 @@ wheels/
 
 # Virtual environments
 .venv
-
-# PIMC 运行产物（图与日志，运行时生成，不入库）
-pimc_output/
