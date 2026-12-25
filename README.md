@@ -127,6 +127,10 @@ git rebase master   # 或 git merge master，把最新代码合并到你的分�
 
 git push --force-with-lease origin 你的分支  # 更新远程分支
 
+## 学习案例材料
+
+- [DQMC 对二维 Hubbard 模型的探究](doc/DQMC/README.md)：学习报告、Green 函数记录、观测量计算与最大熵态密度反演的原始材料及使用说明。
+
 ## TODO Lists
 
 1. 整理文档，每个案例相关的文档/说明

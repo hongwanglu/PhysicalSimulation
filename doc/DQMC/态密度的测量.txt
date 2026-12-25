@@ -1,0 +1,37 @@
+# ===== 只修改这里的分析参数，不改DQMC =====
+MODE = "data"  # "data"：真实DQMC输入；"demo"：已知双峰谱的合成验证
+
+# 改成你的实际文件路径，也可以填写某个完整的DQMC记录目录。
+INPUT_FILE = folders[1]
+print("本次读取：", INPUT_FILE)
+OUTPUT_DIR = Path("maxent_output") / MODE
+
+CONFIG = MaxEntConfig(
+    omega_min=-10.0,
+    omega_max=10.0,
+    n_omega=401,
+    alpha_max=1e8,
+    alpha_min=1e-2,
+    n_alpha=61,
+    alpha_rule="chi2_kink",      # 也可设为 "manual"
+    manual_alpha=None,           # manual模式时填写，例如300.0
+    covariance_mode="shrinkage", # full / shrinkage / diagonal
+    covariance_shrinkage=0.10,   # 显式设置，不会改变MC采样
+    error_floor=0.0,
+    default_model="flat",       # flat / gaussian
+    convention="positive",      # 匹配你现有DQMC程序的正号G
+    drop_endpoints=True,
+)
+
+if MODE == "demo":
+    RESULT = run_maxent(config=CONFIG,output=OUTPUT_DIR,
+                        demo=True,show=True)
+elif MODE == "data":
+    RESULT = run_maxent(INPUT_FILE,config=CONFIG,output=OUTPUT_DIR,
+                        show=True)
+else:
+    raise ValueError('MODE应为data或demo')
+
+# 多个真实参数点完成后，可再调用：
+# plot_dos_comparison([RESULT_U1_T1,RESULT_U1_T2,RESULT_U2_T1],
+#                     output="maxent_output/DOS_comparison",show=True)

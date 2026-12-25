@@ -1,0 +1,502 @@
+# %% 第二块：只读取 Green 函数，测量、统计与绘图
+# 本块不会更新辅助场，也不会调用 sweep()。
+# 增加新的等时观测量时，在 measure_equal_snapshot() 中增加估计器即可。
+import csv
+import json
+from pathlib import Path
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+from scipy.special import expit
+
+
+def binned_mean_error(samples, bins=20):
+    """连续分箱。箱长必须结合自相关检查，而不是只看箱数。"""
+    values = np.asarray(samples, dtype=float)
+    if len(values) == 0:
+        raise ValueError('没有样本')
+    if len(values) == 1:
+        return values[0], np.full_like(values[0], np.nan)
+    bins = min(int(bins), len(values))
+    if bins < 2:
+        raise ValueError('至少两个统计箱')
+    size = len(values) // bins
+    block_means = values[:bins*size].reshape(
+        (bins, size) + values.shape[1:]).mean(axis=1)
+    return (block_means.mean(axis=0),
+            block_means.std(axis=0, ddof=1) / np.sqrt(bins))
+
+
+def autocorrelation_time(values):
+    """用初始正的成对自相关和估计 tau_int，单位为记录间隔。"""
+    x = np.asarray(values, dtype=float)
+    if len(x) < 8:
+        return float('nan')
+    x = x - x.mean()
+    if np.dot(x, x) < 1e-24:
+        return 0.5
+    n = len(x)
+    nfft = 1 << (2*n - 1).bit_length()
+    spectrum = np.fft.rfft(x, n=nfft)
+    corr = np.fft.irfft(spectrum * spectrum.conj(), n=nfft)[:n]
+    corr /= np.arange(n, 0, -1)
+    corr /= corr[0]
+    tau = 0.5
+    for lag in range(1, n-1, 2):
+        pair = corr[lag] + corr[lag+1]
+        if pair <= 0:
+            break
+        tau += pair
+        if lag > 6*tau:
+            break
+    return max(0.5, float(tau))
+
+
+def displacement_indices(L):
+    i = np.arange(L*L)
+    x, y = i % L, i // L
+    rx, ry = np.meshgrid(np.arange(L), np.arange(L), indexing='xy')
+    return ((x[None, :] + rx.reshape(-1, 1)) % L
+            + L*((y[None, :] + ry.reshape(-1, 1)) % L))
+
+
+def measure_equal_snapshot(green, kinetic, L, beta, U, indices=None):
+    """固定辅助场上做 Wick 收缩，之后才进行 Monte Carlo 平均。
+
+    m_i=n_up-n_down=2*S_i^z。自旋关联和结构因子均采用 m 的归一化。
+    n(k) 对两个自旋取平均，因此范围为 0 到 1。
+    """
+    gu, gd = np.asarray(green[0]), np.asarray(green[1])
+    N = L*L
+    eye = np.eye(N)
+    nu, nd = 1.0-np.diag(gu), 1.0-np.diag(gd)
+    rho_u, rho_d = eye-gu, eye-gd
+    density = float(np.mean(nu+nd))
+    double = float(np.mean(nu*nd))
+    moment = float(np.mean(nu+nd-2*nu*nd))
+    m = nu-nd
+    # 同自旋的交换收缩包含局域 i=j 的反对易项。
+    corr = (np.outer(m, m) + gu*(eye-gu).T + gd*(eye-gd).T)
+    if indices is None:
+        indices = displacement_indices(L)
+    origins = np.arange(N)[None, :]
+    spin_corr = corr[origins, indices].mean(axis=1).reshape(L, L)
+    structure = np.fft.fft2(spin_corr).real
+    # rho_ij=<c_j^dagger c_i>。对 i 求平均后，FFT 得到精确的有限晶格动量点。
+    rho_average = 0.5*(rho_u+rho_d)
+    rho_displaced = rho_average[indices, origins].mean(axis=1).reshape(L, L)
+    nk = np.fft.fft2(rho_displaced).real
+    kinetic_energy = float(np.einsum('ij,ji->', kinetic, rho_u+rho_d)/N)
+    # 记录实际 n，而不是在每个辅助场上直接强制 n=1。
+    interaction_centered = U*(double-0.5*density+0.25)
+    energy_centered = kinetic_energy+interaction_centered
+    energy_physical = kinetic_energy+U*double
+    # 无外磁场时真实的 <S_tot^z>=0，使用这个已知对称性。
+    chi_uniform_zz = float(beta*spin_corr.sum()/4.0)
+    return {
+        'density': density,
+        'double_occupancy': double,
+        'local_moment_m2': moment,
+        'kinetic_energy': kinetic_energy,
+        'interaction_energy_centered': interaction_centered,
+        'energy_centered': energy_centered,
+        'energy_physical': energy_physical,
+        'S_AF_m': float(structure[L//2, L//2]),
+        'chi_uniform_zz': chi_uniform_zz,
+        'magnetization_m': float(m.mean()),
+        'spin_correlation': spin_corr,
+        'spin_structure': structure,
+        'nk': nk,
+    }
+
+
+def measure_time_correlation(forward, backward, diag_tau, green0, phase):
+    """测量 <m_q(tau)m_-q(0)>/N，不预先施加 tau 反射对称。"""
+    N = green0.shape[-1]
+    n0u = 1.0-np.diag(green0[0])
+    n0d = 1.0-np.diag(green0[1])
+    m0q = phase @ (n0u-n0d)
+    count = forward.shape[1]
+    result = np.empty(count)
+    for k in range(count):
+        mu = 1.0-diag_tau[0, k]
+        md = 1.0-diag_tau[1, k]
+        connected = (forward[0, k]*backward[0, k].T
+                     + forward[1, k]*backward[1, k].T)
+        result[k] = ((phase @ (mu-md))*m0q
+                     - phase @ connected @ phase)/N
+    return result
+
+
+def free_fermion_reference(kinetic, beta):
+    """同尺寸、边界、温度、半填充的自由费米子精确结果。"""
+    ev, vec = np.linalg.eigh(kinetic)
+    occupation = expit(-beta*ev)
+    green = (vec*(1.0-occupation)) @ vec.T
+    return green, float(2*np.dot(ev, occupation)/len(ev))
+
+
+def _json_number(value):
+    number = float(value)
+    return number if np.isfinite(number) else None
+
+
+def process_record(folder, bins=None):
+    """只读第一块产生的文件；所有新观测量在这里从记录计算。"""
+    folder = Path(folder).expanduser().resolve()
+    meta = json.loads((folder/'metadata.json').read_text(encoding='utf-8'))
+    if meta['status'] != 'complete':
+        raise ValueError(f'{folder.name} 未完整记录，不能把未写入的数组当成样本')
+    p = meta['params']
+    L, beta, U = p['L'], p['beta'], p['U']
+    bins = p['bins'] if bins is None else bins
+    eq = np.load(folder/'green_equal.npy', mmap_mode='r')
+    kinetic = np.load(folder/'kinetic_matrix.npy')
+    tau = np.load(folder/'tau.npy')
+    index = displacement_indices(L)
+    samples = {}
+    for green in eq:
+        measured = measure_equal_snapshot(green, kinetic, L, beta, U, index)
+        for key, value in measured.items():
+            samples.setdefault(key, []).append(value)
+    samples = {k: np.asarray(v) for k, v in samples.items()}
+    _, kinetic0 = free_fermion_reference(kinetic, beta)
+    samples['teff_over_t'] = samples['kinetic_energy']/kinetic0
+    means, errors = {}, {}
+    for key, values in samples.items():
+        means[key], errors[key] = binned_mean_error(values, bins)
+    diagnostics = {
+        'n_equal': len(eq),
+        'eq_bin_length': len(eq)//min(bins, len(eq)),
+        'tau_int_energy_records': autocorrelation_time(samples['energy_centered']),
+        'tau_int_D_records': autocorrelation_time(samples['double_occupancy']),
+        'm2_identity_max_error': float(np.max(np.abs(
+            samples['local_moment_m2']
+            - samples['density']+2*samples['double_occupancy']))),
+        'nk_density_max_error': float(np.max(np.abs(
+            2*samples['nk'].mean(axis=(1, 2))-samples['density']))),
+        'spin_onsite_max_error': float(np.max(np.abs(
+            samples['spin_correlation'][:, 0, 0]-samples['local_moment_m2']))),
+        'free_kinetic_energy_per_site': kinetic0,
+    }
+    dy_indices = np.load(folder/'dynamic_indices.npy')
+    if len(dy_indices):
+        f = np.load(folder/'green_forward.npy', mmap_mode='r')
+        h = np.load(folder/'green_backward.npy', mmap_mode='r')
+        diag = np.load(folder/'green_diag_tau.npy', mmap_mode='r')
+        phase = np.fromiter(((-1.)**((i % L)+(i//L)) for i in range(L*L)), float)
+        curves = np.empty((len(dy_indices), len(tau)))
+        uniform_curves = np.empty_like(curves)
+        for j, eq_index in enumerate(dy_indices):
+            curves[j] = measure_time_correlation(f[j], h[j], diag[j], eq[eq_index], phase)
+            uniform_curves[j] = measure_time_correlation(
+                f[j], h[j], diag[j], eq[eq_index], np.ones(L*L))
+        integrate = np.trapezoid if hasattr(np, 'trapezoid') else np.trapz
+        samples['C_Q_tau_m'] = curves
+        samples['chi_AF_m'] = integrate(curves, x=tau, axis=1)
+        samples['chi_AF_zz'] = samples['chi_AF_m']/4.
+        samples['chi_uniform_from_tau_zz'] = integrate(uniform_curves, x=tau, axis=1)/4.
+        for key in ['C_Q_tau_m', 'chi_AF_m', 'chi_AF_zz', 'chi_uniform_from_tau_zz']:
+            means[key], errors[key] = binned_mean_error(samples[key], bins)
+        diagnostics.update(
+            n_dynamic=len(dy_indices),
+            dynamic_bin_length=len(dy_indices)//min(bins, len(dy_indices)),
+            dynamic_tau0_max_error=float(np.max(np.abs(
+                curves[:, 0]-samples['S_AF_m'][dy_indices]))),
+            dynamic_endpoint_max_error=float(np.max(np.abs(curves[:, -1]-curves[:, 0]))),
+            uniform_tau_constancy_max_error=float(np.max(np.abs(
+                uniform_curves-uniform_curves[:, :1]))))
+    else:
+        diagnostics['n_dynamic'] = 0
+    analysis = folder/'analysis'
+    analysis.mkdir(exist_ok=True)
+    scalar_keys = [k for k in means if np.ndim(means[k]) == 0]
+    with (analysis/'observables.csv').open('w', newline='', encoding='utf-8-sig') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['observable', 'mean', 'standard_error'])
+        for key in scalar_keys:
+            writer.writerow([key, float(means[key]), float(errors[key])])
+    payload = {'tau': tau,
+               'k_native': np.fft.fftfreq(L)*2*np.pi,
+               'dynamic_indices': dy_indices}
+    for key in means:
+        payload['mean_'+key] = means[key]
+        payload['error_'+key] = errors[key]
+    np.savez_compressed(analysis/'observables.npz', **payload)
+    # 保留每次记录的估计器，便于重新分箱和传播导数量的误差。
+    np.savez_compressed(analysis/'observable_samples.npz', **samples)
+    scalar_summary = {key: {'mean': _json_number(means[key]),
+                            'error': _json_number(errors[key])} for key in scalar_keys}
+    report_metadata = {'params': p, 'diagnostics': diagnostics, 'scalars': scalar_summary,
+                       'normalization': 'm=2Sz; C_s,S_AF use m; chi_*_zz use Sz',
+                       'energy': 'all energies per site; centered and physical both saved',
+                       'teff_reference': 'U=0, same L,beta,t,half filling'}
+    (analysis/'summary.json').write_text(
+        json.dumps(report_metadata, ensure_ascii=False, indent=2), encoding='utf-8')
+    print(f"U/t={U/p['t']:g}, beta*t={beta*p['t']:g}, L={L}: "
+          f"D={means['double_occupancy']:.6f}, "
+          f"m2={means['local_moment_m2']:.6f}, "
+          f"E/N={means['energy_centered']:.6f}")
+    return {'folder': folder, 'analysis': analysis, 'params': p,
+            'mean': means, 'error': errors, 'samples': samples,
+            'tau': tau, 'diagnostics': diagnostics}
+
+
+def _save_plot(fig, destination):
+    destination = Path(destination)
+    fig.savefig(destination, dpi=200, bbox_inches='tight')
+    plt.close(fig)
+    return destination
+
+
+def _axes_style(ax, xlabel, ylabel):
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.tick_params(direction='in', top=True, right=True)
+
+
+def _periodic_heatmap(ax, values, label, vmin=None, vmax=None, cmap='viridis'):
+    L = len(values)
+    k = np.r_[np.fft.fftshift(np.fft.fftfreq(L))*2*np.pi, np.pi]
+    shifted = np.fft.fftshift(values)
+    extended = np.pad(shifted, ((0, 1), (0, 1)), mode='wrap')
+    mesh = ax.pcolormesh(k, k, extended, shading='nearest',
+                         cmap=cmap, vmin=vmin, vmax=vmax)
+    ticks = [-np.pi, -np.pi/2, 0, np.pi/2, np.pi]
+    labels = [r'$-\pi$', r'$-\pi/2$', '$0$', r'$\pi/2$', r'$\pi$']
+    ax.set_xticks(ticks, labels)
+    ax.set_yticks(ticks, labels)
+    ax.set_xlim(-np.pi, np.pi)
+    ax.set_ylim(-np.pi, np.pi)
+    ax.set_aspect('equal')
+    _axes_style(ax, r'$k_x$', r'$k_y$')
+    return mesh
+
+
+def plot_single_result(result):
+    p, m, er = result['params'], result['mean'], result['error']
+    out, L = result['analysis'], p['L']
+    paths = []
+    fig, ax = plt.subplots(figsize=(5.2, 4.3), constrained_layout=True)
+    bound = max(1e-12, float(np.max(np.abs(m['spin_correlation']))))
+    image = ax.imshow(np.fft.fftshift(m['spin_correlation']), origin='lower',
+                      cmap='RdBu_r', vmin=-bound, vmax=bound,
+                      extent=(-L//2-.5, L//2-.5, -L//2-.5, L//2-.5))
+    _axes_style(ax, r'$r_x$', r'$r_y$')
+    fig.colorbar(image, ax=ax, label=r'$C_s(\mathbf{r})$')
+    paths.append(_save_plot(fig, out/'spin_correlation.png'))
+    fig, ax = plt.subplots(figsize=(5.2, 4.3), constrained_layout=True)
+    mesh = _periodic_heatmap(ax, m['nk'], 'nk', 0, 1, 'gnuplot_r')
+    fig.colorbar(mesh, ax=ax, label=r'$\bar n(\mathbf{k})$')
+    paths.append(_save_plot(fig, out/'momentum_distribution.png'))
+    # 使用有限晶格上的实际动量点，不用插值虚构动量分辨率。
+    fig, ax = plt.subplots(figsize=(5.6, 4.0), constrained_layout=True)
+    path = [(i, i) for i in range(L//2+1)]
+    path += [(L//2-j, L//2) for j in range(1, L//2+1)]
+    path += [(0, L//2-j) for j in range(1, L//2+1)]
+    data = [m['nk'][y % L, x % L] for y, x in path]
+    error = [er['nk'][y % L, x % L] for y, x in path]
+    ax.errorbar(np.arange(len(path)), data, yerr=error, marker='o', ms=3,
+                capsize=2, label=f"U/t={p['U']/p['t']:g}")
+    ax.set_xticks([0, L//2, L, 3*L//2],
+                  [r'$(0,0)$', r'$(\pi,\pi)$', r'$(\pi,0)$', r'$(0,0)$'])
+    _axes_style(ax, r'$\mathbf{k}$', r'$\bar n(\mathbf{k})$')
+    ax.legend(frameon=False)
+    paths.append(_save_plot(fig, out/'momentum_path.png'))
+    if 'C_Q_tau_m' in m:
+        fig, ax = plt.subplots(figsize=(5.4, 4.1), constrained_layout=True)
+        ax.errorbar(result['tau']/p['beta'], m['C_Q_tau_m'],
+                    yerr=er['C_Q_tau_m'], lw=1.3, capsize=1,
+                    label=f"U/t={p['U']/p['t']:g}, beta*t={p['beta']*p['t']:g}")
+        _axes_style(ax, r'$\tau/\beta$', r'$C_{\mathbf{Q}}(\tau)$')
+        ax.legend(frameon=False)
+        paths.append(_save_plot(fig, out/'spin_time_correlation.png'))
+    return paths
+
+
+def _block_means(values, bins):
+    bins = min(bins, len(values))
+    if bins < 2:
+        raise ValueError('热容误差估计至少需要两个统计箱')
+    size = len(values)//bins
+    return np.asarray(values[:bins*size]).reshape(bins, size).mean(axis=1)
+
+
+def estimate_heat_capacity(results, output, bootstrap=200, seed=914):
+    """半填充、固定 U 下，由局部二次拟合的导数估计每格点热容。
+
+    此处不使用逐构型能量估计器的方差冒充 <H^2>-<H>^2。
+    bootstrap 对独立温度运行的统计箱重采样；还需自行检查温度网格误差。
+    """
+    runs = sorted(results, key=lambda r: 1/r['params']['beta'])
+    T = np.array([1/r['params']['beta'] for r in runs])
+    if len(T) < 5 or len(np.unique(T)) != len(T):
+        return None
+    y = np.array([r['mean']['energy_centered'] for r in runs])
+    se = np.array([r['error']['energy_centered'] for r in runs])
+    blocks = [_block_means(r['samples']['energy_centered'], r['params']['bins']) for r in runs]
+    # 相同的规则用于中心估计和每次重采样，窗口覆盖最近的五个温度点。
+    def derivative(energy):
+        values = np.empty(len(T))
+        for j, center in enumerate(T):
+            keep = np.argsort(np.abs(T-center))[:5]
+            scale = max(float(np.ptp(T[keep])), 1e-12)
+            x = (T[keep]-center)/scale
+            weight = 1/np.maximum(se[keep], 1e-8)
+            coefficients = np.polynomial.polynomial.polyfit(x, energy[keep], 2, w=weight)
+            values[j] = coefficients[1]/scale
+        return values
+    cv = derivative(y)
+    rng = np.random.default_rng(seed)
+    draws = np.empty((bootstrap, len(T)))
+    for b in range(bootstrap):
+        energy = np.array([rng.choice(a, size=len(a), replace=True).mean() for a in blocks])
+        draws[b] = derivative(energy)
+    error = draws.std(axis=0, ddof=1)
+    p0 = runs[0]['params']
+    filename = f"heat_capacity_L{p0['L']}_U{p0['U']:g}.csv"
+    np.savetxt(Path(output)/filename, np.c_[T, cv, error],
+               delimiter=',', header='T,cv_per_site,bootstrap_error', comments='')
+    return T, cv, error
+
+
+def export_plot_pdf(paths, destination):
+    """每页两列，两张图一行；保留各单独 PNG 供报告插入。"""
+    if not paths:
+        return
+    with PdfPages(destination) as pdf:
+        for start in range(0, len(paths), 4):
+            fig, axes = plt.subplots(2, 2, figsize=(11.69, 8.27))
+            for ax, path in zip(axes.flat, paths[start:start+4]):
+                ax.imshow(plt.imread(path))
+            for ax in axes.flat:
+                ax.axis('off')
+            fig.tight_layout(pad=0.5)
+            pdf.savefig(fig)
+            plt.close(fig)
+
+
+def analyze_records(folders, output_root='dqmc_analysis', show=False,
+                    heat_capacity=False):
+    """第二块的入口。更换测量公式后可反复调用，不会重新采样。"""
+    out = Path(output_root).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    results, paths = [], []
+    for folder in folders:
+        result = process_record(folder)
+        results.append(result)
+        paths.extend(plot_single_result(result))
+    # U 扫描只组合 L、beta、t 相同的运行，避免混淆温度效应。
+    groups_u, groups_t = {}, {}
+    for r in results:
+        p = r['params']
+        groups_u.setdefault((p['L'], p['beta'], p['t']), []).append(r)
+        groups_t.setdefault((p['L'], p['U'], p['t']), []).append(r)
+    for (L, beta, t), group in groups_u.items():
+        if len({r['params']['U'] for r in group}) < 2:
+            continue
+        group = sorted(group, key=lambda r: r['params']['U'])
+        x = [r['params']['U']/t for r in group]
+        for key, ylabel, filename in [
+                ('double_occupancy', r'$D$', 'double_vs_U'),
+                ('local_moment_m2', r'$m^2$', 'moment_vs_U'),
+                ('teff_over_t', r'$t_{\rm eff}/t$', 'teff_vs_U')]:
+            fig, ax = plt.subplots(figsize=(5.5, 4.1), constrained_layout=True)
+            ax.errorbar(x, [r['mean'][key] for r in group],
+                        yerr=[r['error'][key] for r in group], marker='o',
+                        capsize=2, label=f'L={L}, beta*t={beta*t:g}')
+            _axes_style(ax, r'$U/t$', ylabel)
+            ax.legend(frameon=False)
+            paths.append(_save_plot(fig, out/f'{filename}_L{L}_b{beta:g}.png'))
+        fig, ax = plt.subplots(figsize=(5.7, 4.1), constrained_layout=True)
+        real_path = [(0, j) for j in range(L//2+1)]
+        real_path += [(j, L//2) for j in range(1, L//2+1)]
+        real_path += [(L//2-j, L//2-j) for j in range(1, L//2+1)]
+        for r in group:
+            values = [r['mean']['spin_correlation'][y, x] for y, x in real_path]
+            error = [r['error']['spin_correlation'][y, x] for y, x in real_path]
+            ax.errorbar(np.arange(len(real_path)), values, yerr=error,
+                        marker='o', ms=3, capsize=1,
+                        label=f"U/t={r['params']['U']/t:g}")
+        ax.set_xticks([0, L//2, L, 3*L//2],
+                      ['(0,0)', '(L/2,0)', '(L/2,L/2)', '(0,0)'])
+        _axes_style(ax, r'$\mathbf{r}$', r'$C_s(\mathbf{r})$')
+        ax.legend(frameon=False)
+        paths.append(_save_plot(fig, out/f'spin_path_L{L}_b{beta:g}.png'))
+    for (L, U, t), group in groups_t.items():
+        if len({r['params']['beta'] for r in group}) < 2:
+            continue
+        group = sorted(group, key=lambda r: 1/r['params']['beta'])
+        x = np.array([1/r['params']['beta']/t for r in group])
+        for key, ylabel, filename in [
+                ('energy_centered', r'$e/t$', 'energy_vs_T'),
+                ('chi_uniform_zz', r'$t\chi_u^{zz}$', 'uniform_chi_vs_T'),
+                ('chi_AF_zz', r'$t\chi_{\rm AF}^{zz}$', 'AF_chi_vs_T')]:
+            if any(key not in r['mean'] for r in group):
+                continue
+            factor = 1/t if key == 'energy_centered' else t
+            fig, ax = plt.subplots(figsize=(5.5, 4.1), constrained_layout=True)
+            ax.errorbar(x, [r['mean'][key]*factor for r in group],
+                        yerr=[r['error'][key]*factor for r in group], marker='o',
+                        capsize=2, label=f'L={L}, U/t={U/t:g}')
+            _axes_style(ax, r'$T/t$', ylabel)
+            ax.legend(frameon=False)
+            paths.append(_save_plot(fig, out/f'{filename}_L{L}_U{U:g}.png'))
+        by_beta = sorted(group, key=lambda r: r['params']['beta'])
+        fig, ax = plt.subplots(figsize=(5.5, 4.1), constrained_layout=True)
+        ax.errorbar([r['params']['beta']*t for r in by_beta],
+                    [r['mean']['S_AF_m'] for r in by_beta],
+                    yerr=[r['error']['S_AF_m'] for r in by_beta],
+                    marker='o', capsize=2, label=f'L={L}, U/t={U/t:g}')
+        _axes_style(ax, r'$\beta t$', r'$S_m(\pi,\pi)$')
+        ax.legend(frameon=False)
+        paths.append(_save_plot(fig, out/f'structure_vs_beta_L{L}_U{U:g}.png'))
+        if heat_capacity:
+            cv = estimate_heat_capacity(group, out)
+            if cv is not None:
+                T, values, error = cv
+                fig, ax = plt.subplots(figsize=(5.5, 4.1), constrained_layout=True)
+                ax.errorbar(T/t, values, yerr=error, marker='o', capsize=2,
+                            label=f'L={L}, U/t={U/t:g}')
+                _axes_style(ax, r'$T/t$', r'$c_V$')
+                ax.legend(frameon=False)
+                paths.append(_save_plot(fig, out/f'heat_capacity_L{L}_U{U:g}.png'))
+    # 跨参数运行的标量总表，便于直接写入结课报告。
+    with (out/'all_runs_summary.csv').open('w', newline='', encoding='utf-8-sig') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['L', 'U', 'beta', 'T', 'observable', 'mean', 'standard_error'])
+        for r in results:
+            p = r['params']
+            for key, mean in r['mean'].items():
+                if np.ndim(mean) == 0:
+                    writer.writerow([p['L'], p['U'], p['beta'], 1/p['beta'],
+                                     key, float(mean), float(r['error'][key])])
+    export_plot_pdf(paths, out/'plots_two_per_row.pdf')
+    if show:
+        # Notebook 可直接查看生成的 PNG；这里用图像显示已有结果，不重算物理量。
+        for path in paths:
+            fig, ax = plt.subplots(figsize=(6, 4.5))
+            ax.imshow(plt.imread(path))
+            ax.axis('off')
+            plt.show()
+            plt.close(fig)
+    print(f'测量汇总：{out}')
+    return results
+
+
+
+# ---------- 第二块末尾：测量与绘图，不重新演化 ----------
+# 同一个内核中自动使用第一块的记录目录。
+# 如果重启过内核，仅运行第二块也可以：在下面指定之前的记录根目录。
+RECORDS_ROOT_FOR_ANALYSIS = Path("dqmc_records")
+ANALYSIS_ROOT = Path("dqmc_analysis")
+SHOW_FIGURES = True
+HEAT_CAPACITY = False                # 固定 U 至少五个温度点时可开启
+
+if "RECORD_FOLDERS" not in globals():
+    RECORD_FOLDERS = json.loads(
+        (RECORDS_ROOT_FOR_ANALYSIS/"latest_records.json").read_text(encoding="utf-8"))
+
+RESULTS = analyze_records(RECORD_FOLDERS, ANALYSIS_ROOT,
+                          show=SHOW_FIGURES, heat_capacity=HEAT_CAPACITY)
+print('第二块完成。CSV/NPZ 保存数值，PNG 和 plots_two_per_row.pdf 用于报告。')

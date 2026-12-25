@@ -1,0 +1,3 @@
+# Preserve the uploaded originals byte for byte, including line endings.
+*.txt -text
+*.docx -text
