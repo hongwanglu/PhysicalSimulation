@@ -223,7 +223,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
             "热学": ["二维板材导热展示（差分法）", "2", "3"],
             "光学": ["迈克尔逊干涉仪等倾干涉", "迈克尔逊干涉仪等厚干涉", "3"],
             "电动力学": ["传输线问题模拟", "选项 2", "选项 3"],
-            "量子力学": ["一维无限深势阱波函数态叠加", "原子轨道", "杂化轨道","选项 4", "路径积分蒙特卡罗：一维量子谐振子"],
+            "量子力学": ["一维无限深势阱波函数态叠加", "原子轨道", "杂化轨道", "二维双势阱：反对称束缚态", "路径积分蒙特卡罗：一维量子谐振子"],
             "统计力学": ["史瓦西黑洞下的引力透镜效应", "选项 2", "选项 3"]
         }
 
@@ -343,6 +343,7 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
             "二维板材导热展示（差分法）": self.add_heat_conduction_in_a_2D_plate_tab,
             "原子轨道": self.add_hydrogen_orbital_tab, 
             "杂化轨道": self.add_hybrid_orbital_tab,
+            "二维双势阱：反对称束缚态": self.add_double_well_tab,
             "传输线问题模拟": self.add_transmission_line_tab,
             "路径积分蒙特卡罗：一维量子谐振子": self.add_pimc_tab,
         }
@@ -399,6 +400,10 @@ class SimulationApp(QtWidgets.QMainWindow, Ui_Simulation):
     
     def add_hybrid_orbital_tab(self):
         self.add_simulation_window(hybrid_orbital_frame, "杂化轨道")
+
+    def add_double_well_tab(self):
+        from double_well import DoubleWellFrame
+        self.add_simulation_window(DoubleWellFrame, "二维双势阱：反对称束缚态")
 
     def add_transmission_line_tab(self):
         self.add_simulation_window(transmission_line_frame, "传输线问题模拟")
