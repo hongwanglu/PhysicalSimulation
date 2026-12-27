@@ -15,12 +15,15 @@
 
 ## 环境
 
-用 [uv](https://docs.astral.sh/uv/) 管理，Python 3.13。装箱程序另需 Node.js。
+用 [uv](https://docs.astral.sh/uv/) 管理，Python 3.14，界面使用 PySide6。装箱程序另需 Node.js。
 
 ```sh
 uv sync
 uv run pytest
+uv run python -m suitcase.gui
 ```
+
+图形界面用于快速运行单次结局判定。批量研究、出图和完整复算仍使用原有脚本与 `run_all.sh`。
 
 出图脚本和研究脚本会将新生成的数据写入 `results/`。该目录是本地生成目录，不属于当前代码提交。
 

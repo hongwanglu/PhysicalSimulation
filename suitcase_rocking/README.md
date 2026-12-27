@@ -12,12 +12,15 @@
 
 ## 环境与运行
 
-代码使用 Python 3.13 和 uv 管理依赖。进入 `code/` 后运行
+代码使用 Python 3.14、PySide6 和 uv 管理依赖。进入 `code/` 后运行
 
 ```sh
 uv sync
 uv run pytest
+uv run python -m suitcase.gui
 ```
+
+`suitcase.gui` 提供一个轻量的 PySide6 界面，可输入无量纲速度和初始扰动并运行结局判定。数值模型仍可直接通过 Python API 和研究脚本调用。
 
 各研究脚本和 `run_all.sh` 会重新计算所需数据，完整流程可能需要数小时。生成的数据默认写入 `results/`，该目录被 `.gitignore` 忽略。
 
